@@ -64,6 +64,7 @@ test("GitHub Actions fixture loads projects, runs, jobs, workflows, branches, an
     assert.equal(workspace.projects.length, 1);
     assert.equal(workspace.dashboard.pipelines.length, 2);
     assert.equal(workspace.jobs.length, 2);
+    assert.deepEqual(workspace.jobs.map((job) => job.pipelineId).sort((a, b) => a - b), [11, 12]);
     assert.equal(workspace.schedules.length, 1);
     assert.equal(workspace.artifacts.length, 1);
   } finally {
@@ -84,6 +85,7 @@ test("Jenkins fixture loads builds, schedules, jobs, and artifacts", async () =>
     assert.equal(workspace.dashboard.pipelines.length, 2);
     assert.equal(workspace.schedules.length, 1);
     assert.equal(workspace.jobs.length, 2);
+    assert.deepEqual(workspace.jobs.map((job) => job.pipelineId).sort((a, b) => a - b), [3, 4]);
     assert.equal(workspace.artifacts.length, 1);
   } finally {
     globalThis.fetch = originalFetch;

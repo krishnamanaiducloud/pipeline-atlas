@@ -1,5 +1,9 @@
 # Pipeline Atlas
 
+## December 22, 2026 security update
+
+Chart `0.0.23` selects application `0.0.25`. Image and chart releases have independent patch numbers. The previous chart `0.0.22` used an older runtime. Both new image variants use Node.js 26.15.1 with Alpine musl and retain package metadata for scanning. Atlas uses no SQLite APIs. The default entrypoint disables Node's built-in SQLite module in both variants. The embedded library remains part of Node. The debug tag enables development diagnostics and keeps the same non-root, shell-less runtime.
+
 Pipeline Atlas is a simple, independent delivery workspace for GitLab CI, GitHub Actions, Jenkins, and any CI/CD pipeline system. It brings pipelines, schedules, projects, branches, jobs, artifacts, and explainable delivery risk into one view.
 
 The application runs in demo mode without credentials and switches to provider mode when one or more provider credentials are configured. All configured providers are aggregated into one workspace. The UI has no personal name or hard-coded user identity; it renders the release version from the server.
@@ -30,6 +34,7 @@ security-control vocabulary.
 Requires Node.js 24 or newer.
 
 ```sh
+npm ci --ignore-scripts
 npm test
 npm run check
 npm start
@@ -37,9 +42,53 @@ npm start
 
 Open <http://localhost:8080>.
 
-The reusable engineering and release procedure is in
-[runbooks/PIPELINE_ATLAS_ENGINEERING.md](runbooks/PIPELINE_ATLAS_ENGINEERING.md).
-It is written for Codex, Claude Code, and human contributors.
+## Release prerequisites
+
+For a release, use Docker Buildx, Helm 3, kubectl, Trivy, Grype, Syft, and
+Cosign. A local Kubernetes context is required for the chart smoke test.
+Publishing uses Docker Hub OCI, which is the registry endpoint configured for
+the Pipeline Atlas repository in Artifact Hub; authenticate with a Docker Hub
+account that can write to `mohankrishna999/pipeline-atlas` and
+`mohankrishna999/pipeline-atlas-helm`.
+
+## Deployment and image release
+
+Build and scan the production and debug images, then deploy the local chart to
+an isolated namespace and run the API/UI regression checks before publishing.
+Check that chart `0.0.23` selects `0.0.25` in both its default values and Artifact Hub image annotation.
+
+```sh
+docker build --pull -t pipeline-atlas:0.0.25 -f Dockerfile .
+docker build --pull -t pipeline-atlas:0.0.25-debug -f Dockerfile.debug .
+trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.25
+trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.25-debug
+grype --fail-on negligible pipeline-atlas:0.0.25
+grype --fail-on negligible pipeline-atlas:0.0.25-debug
+helm upgrade --install pipeline-atlas-validation ./deploy/helm/pipeline-atlas \
+  -n pipeline-atlas-validation --create-namespace \
+  --set image.repository=pipeline-atlas --set image.tag=0.0.25
+kubectl -n pipeline-atlas-validation rollout status deploy/pipeline-atlas-validation-pipeline-atlas-helm --timeout=180s
+```
+
+After the test gates pass, authenticate and push the production and debug
+images. Push the `0.0.23` chart to the Docker Hub OCI repository
+registered with Artifact Hub.
+
+```sh
+docker login registry-1.docker.io
+docker tag pipeline-atlas:0.0.25 docker.io/mohankrishna999/pipeline-atlas:0.0.25
+docker tag pipeline-atlas:0.0.25-debug docker.io/mohankrishna999/pipeline-atlas:0.0.25-debug
+docker push docker.io/mohankrishna999/pipeline-atlas:0.0.25
+docker push docker.io/mohankrishna999/pipeline-atlas:0.0.25-debug
+helm registry login registry-1.docker.io -u mohankrishna999
+helm package deploy/helm/pipeline-atlas --destination .deploy
+helm push .deploy/pipeline-atlas-helm-0.0.23.tgz \
+  oci://registry-1.docker.io/mohankrishna999
+```
+
+Use the immutable digests returned by the registry for signing and verification.
+Keep the signing key outside the repository. Verify release signatures with
+[`docs/release-cosign.pub`](docs/release-cosign.pub).
 
 ### Provider data troubleshooting
 
@@ -192,12 +241,13 @@ The repository provides two explicit image contracts:
 Published images:
 
 ```text
-docker.io/mohankrishna999/pipeline-atlas:0.0.19
-docker.io/mohankrishna999/pipeline-atlas:0.0.19-debug
+docker.io/mohankrishna999/pipeline-atlas:0.0.25
+docker.io/mohankrishna999/pipeline-atlas:0.0.25-debug
 ```
 
-Both variants were tested with Trivy (zero findings) and Grype with `--only-fixed`
-(no fixable findings). Syft SBOMs were generated for both builds.
+Both variants passed Trivy across all reported severities and Grype with
+`--fail-on negligible`, with zero findings. Syft SPDX SBOMs were generated for
+both builds in `artifacts/`.
 
 ## Kubernetes YAML, Secrets, and provider configuration
 
@@ -208,7 +258,7 @@ manifests. Render the exact YAML for manual review or `kubectl`/`oc` application
 ```sh
 helm template pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas \
   -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
   > pipeline-atlas-rendered.yaml
@@ -264,7 +314,7 @@ Install a profile and the private values together:
 ```sh
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -322,21 +372,21 @@ Put all provider variables in the same Secret and set
 configured workspaces into one dashboard. Keep `API_READ_ONLY=true` unless a
 write-capable token and pipeline actions are explicitly required.
 
-## Pulling and updating chart values
+## Inspecting and retrieving chart values
 
-View the defaults from the published OCI chart:
+For this image-only release, inspect the chart defaults from the local source:
 
 ```sh
-helm show values \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19
+helm show values ./deploy/helm/pipeline-atlas
 ```
 
-Download the chart, templates, and profile files locally:
+After a chart version is separately published, its OCI values can be inspected
+and the package downloaded with:
 
 ```sh
+helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version <published-version>
 helm pull oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 --untar --untardir ./vendor
+  --version <published-version> --untar --untardir ./vendor
 ```
 
 Inspect values and rendered manifests from an installed release:
@@ -353,7 +403,7 @@ them over the chart defaults:
 ```sh
 helm upgrade pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas \
   -f deploy/helm/pipeline-atlas/profiles/openshift.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -372,7 +422,7 @@ non-root, read-only deployment and has an opt-in OpenShift Route:
 ```sh
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas \
   --create-namespace
 ```
@@ -397,7 +447,7 @@ cp deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml pipeline-atlas-valu
 
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f pipeline-atlas-values.yaml
 ```
@@ -458,27 +508,27 @@ cluster profile. The namespace is supplied with `--namespace`.
 ```sh
 # Standard Kubernetes / Rancher / EKS / k3s
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.19 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
   -f pipeline-atlas-private-values.yaml
 
 # OpenShift native Route
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.19 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml
 
 # kind: keep the default ClusterIP and use port-forward
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.19 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/kind.yaml \
   -f pipeline-atlas-private-values.yaml
 
 # Istio path routing at /pipeline-atlas
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.19 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/istio.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -497,21 +547,21 @@ For standard Kubernetes, Rancher, EKS, and k3s, set the host under
 `route.host`. For Istio, set `istio.virtualService.hosts` and its gateway.
 
 Artifact Hub catalogs Helm repositories and OCI charts; it is not the chart storage
-registry. The chart is published to the Docker Hub OCI endpoint above and can be
-added to Artifact Hub as an OCI Helm repository.
+registry. Artifact Hub indexes new versions from the Docker Hub OCI repository
+during its repository processing cycle.
 
 ### Helm add versus OCI install
 
-This chart is stored as an OCI artifact, so the normal `helm repo add` command is
+The chart is stored as an OCI artifact, so the normal `helm repo add` command is
 not used for Docker Hub. Authenticate to Docker Hub's registry and install the
 OCI chart directly:
 
 ```sh
 helm registry login registry-1.docker.io -u mohankrishna999
-helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.19
+helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.23
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/istio.yaml
 ```
@@ -539,12 +589,12 @@ oras push registry-1.docker.io/mohankrishna999/pipeline-atlas-helm:artifacthub.i
 
 Artifact Hub will read the metadata on its next repository processing cycle.
 
-The chart is available from the registered OCI path as well:
+The chart is also available from the registered OCI path:
 
 ```sh
 helm upgrade --install pipeline-atlas \
   oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.19 \
+  --version 0.0.23 \
   --namespace pipeline-atlas --create-namespace
 ```
 

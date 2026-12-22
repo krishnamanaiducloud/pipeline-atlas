@@ -79,6 +79,9 @@ test("pipeline job details are retrievable by pipeline identity", { timeout: 15_
   const summary = await (await fetch(`${base}/api/summary?includePipelines=1`)).json();
   const pipeline = summary.firstPage.items.find((item) => item.id === "pipe-1841");
   assert.ok(pipeline);
+  const latest = await (await fetch(`${base}/api/latest-pipelines?page=1&limit=50`)).json();
+  assert.equal(latest.total, 4);
+  assert.ok(latest.items.some((item) => item.id === "pipe-1841"));
   const response = await fetch(`${base}/api/jobs?pipelineId=${encodeURIComponent(pipeline.pipelineId ?? pipeline.id)}&page=1&limit=100`);
   assert.equal(response.status, 200);
   const jobs = await response.json();

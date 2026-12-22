@@ -2,8 +2,8 @@ apiVersion: v2
 name: pipeline-atlas-helm
 description: Provider-neutral CI/CD pipelines, schedules, projects, jobs, artifacts, and delivery risk.
 type: application
-version: 0.0.19
-appVersion: "0.0.19"
+version: 0.0.23
+appVersion: "0.0.25"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/krishnamanaiducloud/pipeline-atlas
 sources:
@@ -13,6 +13,9 @@ maintainers:
   - name: krishnamanaiducloud
 annotations:
   artifacthub.io/containsSecurityUpdates: "true"
+  artifacthub.io/changes: |
+    - kind: security
+      description: "Use Node.js 26.15.1 on the shell-less Alpine musl runtime in image 0.0.25."
   artifacthub.io/images: |
     - name: pipeline-atlas
-      image: docker.io/mohankrishna999/pipeline-atlas:0.0.19
+      image: docker.io/mohankrishna999/pipeline-atlas:0.0.25

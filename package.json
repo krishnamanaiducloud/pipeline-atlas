@@ -1,6 +1,6 @@
 {
   "name": "pipeline-atlas",
-  "version": "0.0.19",
+  "version": "0.0.25",
   "private": true,
   "description": "A provider-neutral CI/CD delivery intelligence workspace for every pipeline system.",
   "type": "module",
@@ -8,6 +8,9 @@
     "start": "node server.js",
     "test": "node --test",
     "check": "node --check server.js && node --check src/auth.js && node --check src/domain.js && node --check src/gitlab.js && node --check src/providers.js && node --check public/app.js"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
   },
   "engines": {
     "node": ">=24"

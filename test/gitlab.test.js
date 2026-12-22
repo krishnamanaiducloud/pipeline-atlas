@@ -27,6 +27,7 @@ test("GitLab loads accessible groups when no group ID is configured", async () =
     assert.equal(workspace.projects.length, 1);
     assert.equal(workspace.dashboard.pipelines.length, 1);
     assert.equal(workspace.jobs.length, 1);
+    assert.equal(workspace.jobs[0].pipelineId, 9001);
     assert.ok(requested.some((path) => path.startsWith("/api/v4/groups?top_level_only=true")));
   } finally {
     globalThis.fetch = originalFetch;

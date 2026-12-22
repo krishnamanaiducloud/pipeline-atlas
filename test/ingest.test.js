@@ -10,6 +10,7 @@ test("canonical ingestion accepts an arbitrary CI provider", () => {
   assert.equal(event.dashboard.pipelines[0].provider, "circleci");
   assert.equal(event.dashboard.pipelines[0].commit, "abcdef1");
   assert.equal(event.jobs[0].provider, "circleci");
+  assert.equal(event.jobs[0].pipelineId, "901");
 });
 
 test("canonical ingestion rejects events without identity", () => {

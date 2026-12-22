@@ -251,7 +251,7 @@ async function handleApi(request, response, url) {
       }
       if (url.pathname === "/api/providers/status") return writeJson(response, 200, { providers: workspace.providers ?? [], providerErrors: workspace.providerErrors ?? [], projects: workspace.projects.length, pipelines: workspace.dashboard.pipelines.length, generatedAt: workspace.dashboard.generatedAt });
       if (url.pathname === "/api/failure-clusters") return writeJson(response, 200, workspace.dashboard.failureClusters);
-      const key = url.pathname.slice("/api/".length);
+      const key = url.pathname.slice("/api/".length) === "latest-pipelines" ? "latestPipelines" : url.pathname.slice("/api/".length);
       let values = key === "pipelines" ? workspace.dashboard.pipelines : workspace[key];
       if (key === "jobs" && url.searchParams.has("pipelineId")) {
         const pipelineId = String(url.searchParams.get("pipelineId"));
