@@ -16,4 +16,4 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
-      - run: node server.js & pid=$!; trap "kill $pid" EXIT; sleep 1; wget -qO- http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+      - run: node server.js & pid=$!; trap 'kill $pid' EXIT; sleep 1; wget -qO- http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
