@@ -70,25 +70,7 @@ helm upgrade --install pipeline-atlas-validation ./deploy/helm/pipeline-atlas \
 kubectl -n pipeline-atlas-validation rollout status deploy/pipeline-atlas-validation-pipeline-atlas-helm --timeout=180s
 ```
 
-After the test gates pass, authenticate and push the production and debug
-images. Push the `0.0.23` chart to the Docker Hub OCI repository
-registered with Artifact Hub.
-
-```sh
-docker login registry-1.docker.io
-docker tag pipeline-atlas:0.0.25 docker.io/mohankrishna999/pipeline-atlas:0.0.25
-docker tag pipeline-atlas:0.0.25-debug docker.io/mohankrishna999/pipeline-atlas:0.0.25-debug
-docker push docker.io/mohankrishna999/pipeline-atlas:0.0.25
-docker push docker.io/mohankrishna999/pipeline-atlas:0.0.25-debug
-helm registry login registry-1.docker.io -u mohankrishna999
-helm package deploy/helm/pipeline-atlas --destination .deploy
-helm push .deploy/pipeline-atlas-helm-0.0.23.tgz \
-  oci://registry-1.docker.io/mohankrishna999
-```
-
-Use the immutable digests returned by the registry for signing and verification.
-Keep the signing key outside the repository. Verify release signatures with
-[`docs/release-cosign.pub`](docs/release-cosign.pub).
+Published historical tags are immutable. Follow the local signing instructions below for new releases. The [earlier public key](docs/release-cosign.pub) remains available for historical signatures.
 
 ### Provider data troubleshooting
 
@@ -634,3 +616,34 @@ queues/event stores, OIDC, tenant isolation, RBAC, and append-only audit storage
 should be selected and deployed by the consuming organization.
 
 See [the architecture note](docs/architecture.md) for the design boundary and independence record.
+
+## Local release signing
+
+Use [the release public key](https://raw.githubusercontent.com/krishnamanaiducloud/pipeline-atlas/main/cosign.pub) to verify signatures from this signing identity.
+The fingerprint is the uppercase SHA-256 of the DER SubjectPublicKeyInfo.
+It is `F5633256A9BA53D76A1C9C73FC408ACD46565C94CFCB9154910EE0B15AD53F92`. A chart annotation alone cannot establish a signature.
+
+After the product tests, scans and local installation checks, review both
+OCI manifest digests against the build evidence. Use Python 3.10+, PyYAML,
+OpenSSL, ORAS and Cosign 3 in a trusted local terminal. Set `COSIGN_KEY`
+to the path of the encrypted private key outside Git. Use the same version
+for the chart, appVersion and production image. Preserve existing tags.
+The following step is mandatory for a release to succeed.
+
+```sh
+python3 scripts/sign_release.py "$VERSION" "$IMAGE_DIGEST" "$CHART_DIGEST" || exit 1
+python3 scripts/sign_release.py --verify-only "$VERSION" "$IMAGE_DIGEST" "$CHART_DIGEST" || exit 1
+```
+
+Before uploading, use `--preflight` with the same arguments to check the version, key and signing inputs. Publish only unused tags. Confirm the anonymous installation after signing.
+
+The first command prompts locally and publishes legacy Cosign signatures by
+digest. Both commands check the tag bindings, public key, Helm layer and
+verified signatures. Stop on any failure. Never overwrite a release to retry
+signing. For older releases with independent version numbers, verify the
+exact manifest references from the release record directly.
+
+```sh
+cosign verify --new-bundle-format=false --key cosign.pub "docker.io/mohankrishna999/pipeline-atlas@$IMAGE_DIGEST"
+cosign verify --new-bundle-format=false --key cosign.pub "registry-1.docker.io/mohankrishna999/pipeline-atlas-helm@$CHART_DIGEST"
+```

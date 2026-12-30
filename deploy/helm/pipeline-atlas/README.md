@@ -173,3 +173,7 @@ metric card to see its records and use **Load 100 more** for the next page.
 Production change failure requires explicit production deployment outcomes
 from the [canonical ingestion API](https://github.com/krishnamanaiducloud/pipeline-atlas#dashboard-metrics-and-filtering).
 Policy block details are available in the decision trace.
+
+## Signature verification
+
+For releases signed with the [Cosign release key](https://raw.githubusercontent.com/krishnamanaiducloud/pipeline-atlas/main/cosign.pub), check the SHA-256 fingerprint of the DER public key against `artifacthub.io/signKey` and a trusted copy. Verify the immutable chart manifest digest using `cosign verify --key cosign.pub --new-bundle-format=false registry-1.docker.io/mohankrishna999/pipeline-atlas-helm@sha256:<digest>`. The Signed badge depends on registry evidence for each version.

@@ -12,6 +12,11 @@ icon: https://raw.githubusercontent.com/krishnamanaiducloud/pipeline-atlas/main/
 maintainers:
   - name: krishnamanaiducloud
 annotations:
+  artifacthub.io/signKey: |
+    fingerprint: F5633256A9BA53D76A1C9C73FC408ACD46565C94CFCB9154910EE0B15AD53F92
+    url: https://raw.githubusercontent.com/krishnamanaiducloud/pipeline-atlas/main/cosign.pub
+  artifacthub.io/license: MIT
+  artifacthub.io/category: integration-delivery
   artifacthub.io/containsSecurityUpdates: "true"
   artifacthub.io/changes: |
     - kind: security
