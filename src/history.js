@@ -69,6 +69,7 @@ export class History {
     if (this.pool)
       await this.transaction(async (db) => {
         await db.query(`
+        CREATE TABLE IF NOT EXISTS atlas_actions (id uuid primary key, fingerprint text not null, data jsonb not null, result jsonb, code int);
         CREATE TABLE IF NOT EXISTS atlas_meta (id int primary key, version int, revision bigint);
         INSERT INTO atlas_meta VALUES (1,1,0) ON CONFLICT DO NOTHING;
         CREATE TABLE IF NOT EXISTS atlas_runs (id text primary key, updated timestamptz, body jsonb);

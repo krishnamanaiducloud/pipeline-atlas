@@ -124,7 +124,7 @@ export class GitHubClient {
           owner: project.owner?.login ?? "GitHub",
           commit: shortSha(run.head_sha),
           failureSignature: status === "failed" ? `${run.name ?? "workflow"} / ${run.conclusion ?? "failed"}` : null,
-          webUrl: run.html_url,
+          webUrl: run.html_url, actor:run.actor?.login, actorUrl:run.actor?.html_url, sha:run.head_sha, attempt:run.run_attempt, commitUrl:run.head_sha?project.html_url+"/commit/"+encodeURIComponent(run.head_sha):null,
           workflow: run.name,
           risk: calculateRisk({ status, failedTests: 0, flakyTests: 0, vulnerabilities: { critical: 0, high: 0 }, durationSec: 0, changedFiles: 0 })
         };
@@ -153,7 +153,7 @@ export class GitHubClient {
         projectId,
         project: projectName,
         name: branch.name,
-        commit: shortSha(branch.commit?.sha),
+        commit: shortSha(branch.commit?.sha), sha:branch.commit?.sha, commitUrl:branch.commit?.sha?project.html_url+"/commit/"+encodeURIComponent(branch.commit.sha):null,
         pipelineStatus: "unknown",
         updatedAt: null,
         webUrl: `${project.html_url}/tree/${encodeURIComponent(branch.name)}`
@@ -168,12 +168,12 @@ export class GitHubClient {
         project: projectName,
         name: job.name,
         stage: job.status ?? "job",
-        status: job.conclusion ?? job.status ?? "unknown",
+        status: normalizePipelineStatus(job.conclusion ?? job.status),
         durationSec: job.started_at && job.completed_at ? Math.max(0, Math.round((new Date(job.completed_at) - new Date(job.started_at)) / 1000)) : 0,
         runner: job.runner_name ?? job.labels?.join(", ") ?? "GitHub-hosted",
         artifacts: 0,
         startedAt: job.started_at,
-        webUrl: job.html_url
+        steps:asArray(job.steps).map(s=>({name:s.name,status:s.conclusion??s.status})), attempt:job.run_attempt,webUrl: job.html_url
       }));
       const normalizedArtifacts = artifacts.map((artifact) => ({
         id: `github-${projectId}-artifact-${artifact.id}`,
@@ -182,8 +182,8 @@ export class GitHubClient {
         artifactId: artifact.id,
         projectId,
         project: projectName,
-        job: artifact.workflow_run?.head_branch ?? "Actions run",
-        jobId: artifact.workflow_run?.id ?? artifact.id,
+        job: "Actions run",
+        pipelineId:artifact.workflow_run?.id,branch:artifact.workflow_run?.head_branch,digest:artifact.digest,createdAt:artifact.created_at,expired:artifact.expired,
         filename: artifact.name,
         sizeBytes: artifact.size_in_bytes ?? 0,
         expireAt: artifact.expires_at,
@@ -341,7 +341,7 @@ export class JenkinsClient {
           project: projectName,
           job: projectName,
           jobId: build.number,
-          buildNumber: build.number,
+          pipelineId:build.number,buildNumber: build.number,
           artifactPath: artifact.relativePath ?? artifact.fileName,
           filename: artifact.fileName ?? artifact.relativePath,
           sizeBytes: artifact.size ?? 0,
@@ -417,18 +417,18 @@ export function mergeWorkspaces(workspaces, providers, additionalProviders = [])
   const branches=unique(all.flatMap(w=>w.branches??[])).map(b=>({...b}));
   const runs=new Map();
   for(const r of newest(pipelines)){
-    const key=JSON.stringify([r.provider,r.project]);
+    const key=JSON.stringify([r.provider,r.projectId??r.project]);
     if(!runs.has(key))runs.set(key,[]);
     runs.get(key).push(r);
   }
   for(const project of projects){
-    const history=runs.get(JSON.stringify([project.provider,project.name]))??[];
+    const history=runs.get(JSON.stringify([project.provider,project.providerProjectId??project.name]))??[];
     const completed=history.filter(r=>["success","failed","timed_out"].includes(r.status));
     project.health=history[0]?.status??"unknown";
     project.successRate=completed.length?Math.round(completed.filter(r=>r.status==="success").length*100/completed.length)+"%":null;
   }
   for(const branch of branches){
-    const history=(runs.get(JSON.stringify([branch.provider,branch.project]))??[]).filter(r=>r.branch===branch.name);
+    const history=(runs.get(JSON.stringify([branch.provider,branch.projectId??branch.project]))??[]).filter(r=>r.branch===branch.name);
     branch.failureStreak=0;
     for(const r of history){if(!["failed","timed_out"].includes(r.status))break;branch.failureStreak++;}
   }

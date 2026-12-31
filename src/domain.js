@@ -173,6 +173,7 @@ function median(values,zero=false) {
 }
 
 export const pipelineMetricFilters = new Map([
+  ["duration", r=>completedStatuses.has(r.status)&&r.durationSec>0],
   ["success", (pipeline) => pipeline.status === "success"],
   ["failed", (pipeline) => ["failed","timed_out"].includes(pipeline.status)],
   ["running", (pipeline) => activeStatuses.has(pipeline.status)],
@@ -221,7 +222,7 @@ export function buildDashboard(pipelines, policy = {}) {
   const knownOutcomes = production.filter((deployment) => typeof deployment.failed === "boolean").length;
   const changeFailures = production.filter((deployment) => deployment.failed === true).length;
   const deploymentTimeline = deployments.flatMap((pipeline) => {
-    const run = { id: pipeline.id, provider: pipeline.provider, project: pipeline.project, commit: pipeline.commit, owner: pipeline.owner, webUrl: pipeline.webUrl };
+    const run = { runKey:pipeline.id,id: pipeline.id, provider: pipeline.provider, project: pipeline.project, commit: pipeline.commit, owner: pipeline.owner, webUrl: pipeline.webUrl };
     if (!pipeline.productionDeployments?.length) return [{ ...run, status: "reported", deployedAt: pipeline.startedAt }];
     return pipeline.productionDeployments.map((deployment) => ({ ...run, id: deployment.id, status: deployment.failed === true ? "failed" : deployment.failed === false ? "success" : "unknown", deployedAt: deployment.deployedAt }));
   }).sort((a, b) => Date.parse(b.deployedAt ?? 0) - Date.parse(a.deployedAt ?? 0)).slice(0, 20);
@@ -322,15 +323,16 @@ export const demoArtifacts = [
 ];
 
 export function buildDemoWorkspace(pipelines) {
+  pipelines=pipelines.map(r=>({...r,provider:"demo",simulated:true,projectId:demoProjects.find(p=>p.name===r.project)?.id}));
   const latestPipelines = demoProjects.map((project) => pipelines.filter((pipeline) => pipeline.project === project.name).sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))[0]).filter(Boolean);
   return {
     dashboard: buildDashboard(pipelines),
     groups: demoGroups,
     latestPipelines,
-    projects: demoProjects,
-    schedules: demoSchedules,
-    branches: demoBranches,
-    jobs: demoJobs,
-    artifacts: demoArtifacts
+    projects: demoProjects.map(p=>({...p,providerProjectId:p.id})),
+    schedules: demoSchedules.map(a=>({...a,provider:"demo"})),
+    branches: demoBranches.map(b=>({...b,provider:"demo"})),
+    jobs: demoJobs.map(j=>({...j,provider:"demo"})),
+    artifacts: demoArtifacts.map(a=>{const job=demoJobs.find(j=>j.projectId===a.projectId&&j.name===a.job);return {...a,provider:"demo",pipelineId:job?.pipelineId,jobId:job?.id};})
   };
 }

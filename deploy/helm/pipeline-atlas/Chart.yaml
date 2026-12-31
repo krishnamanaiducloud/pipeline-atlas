@@ -2,8 +2,8 @@ apiVersion: v2
 name: pipeline-atlas-helm
 description: Provider-neutral CI/CD pipelines, schedules, projects, jobs, artifacts, and delivery risk.
 type: application
-version: 0.0.28
-appVersion: "0.0.28"
+version: 0.0.29
+appVersion: "0.0.29"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/krishnamanaiducloud/pipeline-atlas
 sources:
@@ -20,7 +20,7 @@ annotations:
   artifacthub.io/containsSecurityUpdates: "true"
   artifacthub.io/changes: |
     - kind: changed
-      description: "Add shared history, signed event ingestion, profile installer and filtered exports."
+      description: "Link records and failure evidence, correct artifact associations and guard provider actions with role checks and an audit trail."
   artifacthub.io/images: |
     - name: pipeline-atlas
-      image: docker.io/mohankrishna999/pipeline-atlas:0.0.28
+      image: docker.io/mohankrishna999/pipeline-atlas:0.0.29

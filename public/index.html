@@ -48,21 +48,21 @@
           <button type="button" class="metric-card" data-metric-filter="blocked" aria-pressed="false"><span class="metric-top">Policy blocks</span><strong id="policy-blocked">—</strong><span class="metric-note">Promotion rules triggered</span></button>
           <button type="button" class="metric-card" data-metric-filter="running" aria-pressed="false"><span class="metric-top">Active runs</span><strong id="active-count">—</strong><span class="metric-note">Running or waiting to start</span></button>
           <button type="button" class="metric-card" data-metric-filter="risk" aria-pressed="false"><span class="metric-top">Risk alerts</span><strong id="risk-count">—</strong><span class="metric-note">High-risk pipelines</span></button>
-          <article class="metric-card" aria-label="Median pipeline duration"><span class="metric-top">Median run time</span><strong id="median-cycle">—</strong><span class="metric-note">Completed runs with recorded duration</span></article>
+          <button class="metric-card" data-metric-filter="duration" aria-pressed="false"><span class="metric-top">Median run time</span><strong id="median-cycle">—</strong><span class="metric-note">Completed runs with recorded duration</span></button>
           <button type="button" class="metric-card" data-metric-filter="deployments" aria-pressed="false"><span class="metric-top">Deployment runs</span><strong id="dora-deployments">—</strong><span class="metric-note">Pipelines with reported deployments</span></button>
         </section>
         <div id="risk-alerts-strip" class="risk-strip" aria-live="polite"></div>
 
         <section class="content-grid">
           <article class="panel pipeline-panel" id="pipelines">
-            <div class="panel-heading"><div><h2 id="table-title">Pipelines</h2><p id="table-subtitle">Loading provider data…</p></div><div class="toolbar-actions"><button class="ghost-button" id="clear-metric" hidden>Clear metric</button><button class="ghost-button" id="refresh">↻ Refresh</button><button class="ghost-button" id="export-csv">Export CSV</button><button id="export-json" class="ghost-button">Export JSON</button><button class="primary-button" id="start-pipeline" hidden>Start pipeline</button></div></div>
+            <div class="panel-heading"><div><h2 id="table-title">Pipelines</h2><p id="table-subtitle">Loading provider data…</p></div><div class="toolbar-actions"><button class="ghost-button" id="clear-metric" hidden>Clear metric</button><button class="ghost-button" id="refresh">↻ Refresh</button><button class="ghost-button" id="export-csv">Export CSV</button><button id="export-json" class="ghost-button">Export JSON</button><button class="ghost-button" id="audit" hidden>Action history</button></div></div>
             <div class="filters"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" aria-label="Search records" placeholder="Search projects, branches, or runs" /></label><select id="status-filter" aria-label="Filter by status"><option value="all">All statuses</option></select></div>
             <details class="advanced-filters"><summary>More filters</summary><div class="filters"><input id="provider-filter" placeholder="Provider" aria-label="Filter by provider"><input id="project-filter" placeholder="Project" aria-label="Filter by project"><input id="actor-filter" placeholder="Actor" aria-label="Filter by actor"><label>From UTC <input type="date" id="from-filter"></label><label>Through UTC <input type="date" id="to-filter"></label><input id="group-filter" aria-label="Filter by group" placeholder="Group" /><input id="branch-filter" aria-label="Filter by branch" placeholder="Branch" /><input id="trigger-filter" aria-label="Filter by trigger" placeholder="Trigger" /><input id="topic-filter" aria-label="Filter by topic" placeholder="Topic" /><input id="failed-job-filter" aria-label="Filter by failed job" placeholder="Failed job" /></div><div id="group-tabs" class="group-tabs"></div></details>
             <div class="extra" id="views"><button class="ghost-button" id="save-view">Save view</button><select aria-label="Saved views" id="saved"></select><button class="ghost-button" id="remove-view">Remove view</button><span id="chips"></span></div>
             <div id="status-tabs" class="status-tabs"></div>
             <div id="notice" class="notice" role="status"></div>
             <div class="table-wrap" tabindex="0" role="region" aria-label="Pipeline results"><table><thead><tr id="table-head"></tr></thead><tbody id="table-rows"></tbody></table></div>
-            <div class="table-footer"><span id="table-count" role="status">Loading results…</span><button class="ghost-button load-more" id="load-more-pipelines" hidden>Load more pipelines</button></div>
+            <div class="table-footer"><button type="button" class="ghost-button" id="more-artifacts" hidden>Load more artifacts</button><span id="table-count" role="status">Loading results…</span><button class="ghost-button load-more" id="load-more-pipelines" hidden>Load more pipelines</button></div>
           </article>
           <aside class="panel insight-panel" id="controls"><div class="panel-heading"><div><h2>Decision trace</h2><p id="detail-subtitle">Select a pipeline to inspect its evidence.</p></div></div><div id="detail-content"></div></aside>
           <article class="panel timeline-panel"><div class="panel-heading"><div><h2>Deployment timeline</h2><p>Recent delivery events and ownership</p></div></div><div id="deployment-timeline" class="timeline-list"></div></article>
@@ -75,7 +75,7 @@
         <footer class="footer"><a href="__BASE_PATH__/api/health">Service health</a></footer>
       </main>
     </div>
-    <dialog id="record"><form method="dialog"><button class="ghost-button">Close</button></form><h2 id="record-title">Record details</h2><pre id="record-body"></pre></dialog>
+    <dialog id="record" aria-labelledby="record-title"><form method="dialog"><button class="ghost-button">Close</button></form><h2 tabindex="-1" id="record-title">Record details</h2><div id="record-body"></div></dialog>
     <dialog id="simulation" aria-labelledby="simulation-title"><h2 id="simulation-title">Simulate an event</h2><p>Synthetic history only. The first simulation replaces the sample workspace until reset.</p>
     <form id="sim-form">
     <label>Provider <input name="provider" required value="tekton" list="families" pattern="[a-z0-9._\-]+"></label>

@@ -5,7 +5,7 @@ const apiUrl = (path) => `${basePath}${path}`;
 const isPipelineView = () => ["overview", "pipelines"].includes(state.view);
 const pipelineFilters = ["provider","project","actor","from","to","search", "status", "group", "branch", "trigger", "topic", "failedJob"];
 const filterFields = { provider:"provider-filter",project:"project-filter",actor:"actor-filter",from:"from-filter",to:"to-filter", search: "search", status: "status-filter", group: "group-filter", branch: "branch-filter", trigger: "trigger-filter", topic: "topic-filter", failedJob: "failed-job-filter" };
-const metricLabels = { success: "successful CI runs", running: "active CI runs", failed: "failed CI runs", risk: "high-risk pipelines", blocked: "policy-blocked pipelines", deployments: "deployment runs", "change-failed": "pipelines with failed production deployments" };
+const metricLabels = {duration:"completed runs with positive duration", success: "successful CI runs", running: "active CI runs", failed: "failed CI runs", risk: "high-risk pipelines", blocked: "policy-blocked pipelines", deployments: "deployment runs", "change-failed": "pipelines with failed production deployments" };
 let pipelineRequest = null;
 let workspaceRequest = null;
 let filterTimer;
@@ -69,6 +69,7 @@ function pipelineIdentity(row) {
 }
 
 function jobBelongsToPipeline(job, pipeline) {
+  if(job.provider&&pipeline.provider&&job.provider!==pipeline.provider)return false;
   if (job.runKey && job.runKey!==pipeline.id) return false;
   const jobPipelineId = job?.pipelineId ?? job?.pipeline_id ?? job?.runId ?? job?.run_id ?? job?.buildNumber;
   const pipelineId = pipeline?.pipelineId ?? pipeline?.id;
@@ -116,9 +117,11 @@ function currentRows() {
   const query = state.search.trim().toLowerCase();
   return [...rows].filter((row) => {
     const text = Object.values(row).join(" ").toLowerCase();
+    const date=String(row.startedAt||row.createdAt||row.updatedAt||row.lastRunAt||row.lastActivityAt||"").slice(0,10);
+    if((state.from||state.to)&&(!date||state.from&&date<state.from||state.to&&date>state.to))return false;
     const statusMatch = state.status === "all" || row.status === state.status || row.pipelineStatus === state.status || String(row.active) === state.status;
-    const groupMatch = !state.group || String(row.group ?? row.namespace ?? "").toLowerCase().includes(state.group.toLowerCase());
-    const branchMatch = !state.branch || String(row.branch ?? row.ref ?? "").toLowerCase().includes(state.branch.toLowerCase());
+    const groupMatch = !state.group || String(row.group ?? row.namespace ?? state.workspace.projects.find(p=>sameProject(row,p))?.group ?? "").toLowerCase().includes(state.group.toLowerCase());
+    const branchMatch = !state.branch || String(row.branch ?? row.ref ?? (state.view==="branches"?row.name:"")).toLowerCase().includes(state.branch.toLowerCase());
     const triggerMatch = !state.trigger || String(row.source ?? row.cron ?? "").toLowerCase().includes(state.trigger.toLowerCase());
     const topicMatch = !state.topic || (Array.isArray(row.topics) && row.topics.join(" ").toLowerCase().includes(state.topic.toLowerCase()));
     const failedJobMatch = !state.failedJob || (row.failedJobs ?? []).some((job) => `${job.name} ${job.status}`.toLowerCase().includes(state.failedJob.toLowerCase()));
@@ -178,7 +181,7 @@ function renderDeliveryControls() {
 function renderTimeline() {
   const timeline = state.workspace?.dashboard?.deploymentTimeline ?? [];
   if (!$("deployment-timeline")) return;
-  $("deployment-timeline").innerHTML = timeline.length ? timeline.map((item) => `<div class="timeline-item"><span class="timeline-dot ${escapeHtml(item.status)}"></span><span><b>${escapeHtml(item.project)}</b><small>${escapeHtml(item.provider ?? "")} · ${formatDate(item.deployedAt)} · ${escapeHtml(item.commit ?? "")}</small></span><span class="timeline-owner">${escapeHtml(item.owner ?? "")}</span></div>`).join("") : `<p class="metric-note">No deployment events available.</p>`;
+  $("deployment-timeline").innerHTML = timeline.length ? timeline.map((item) => `<button class="timeline-item entity" data-timeline="${escapeHtml(item.runKey)}"><span class="timeline-dot ${escapeHtml(item.status)}"></span><span><b>${escapeHtml(item.project)}</b><small>${escapeHtml(item.provider ?? "")} · ${formatDate(item.deployedAt)} · ${escapeHtml(item.commit ?? "")}</small></span><span class="timeline-owner">${escapeHtml(item.owner ?? "")}</span></button>`).join("") : `<p class="metric-note">No deployment events available.</p>`;
 }
 
 function renderCell(row, key) {
@@ -188,8 +191,6 @@ function renderCell(row, key) {
   }
   if (key==="lastRunAt")return formatDate(row[key]);
   if (key === "provider") return `<span class="provider-badge ${escapeHtml(row.provider ?? "demo")}">${escapeHtml(row.providerLabel ?? row.provider ?? "Demo")}</span>`;
-  if (key === "project") return safeLink(row.webUrl) ? `<a class="text-link" target="_blank" rel="noreferrer" href="${escapeHtml(row.webUrl)}"><strong>${escapeHtml(row.project ?? row.name)}</strong></a>` : `<strong>${escapeHtml(row.project ?? row.name)}</strong>`;
-  if (key === "name" && safeLink(row.webUrl)) return `<a class="text-link" target="_blank" rel="noreferrer" href="${escapeHtml(row.webUrl)}">${escapeHtml(row[key])}</a>`;
   if (key === "topics") return escapeHtml((row[key] ?? []).join(", "));
   if (key === "status" || key === "pipelineStatus" || key === "lastPipelineStatus") return statusBadge(row[key]);
   if (key === "risk") return riskBadge(row.risk);
@@ -197,15 +198,15 @@ function renderCell(row, key) {
   if (["startedAt", "updatedAt", "lastActivityAt", "nextRunAt", "expireAt"].includes(key)) return formatDate(row[key]);
   if (key === "active") return row.active==null?"Unknown":row.active ? `<span class="status success">active</span>` : `<span class="status canceled">paused</span>`;
   if (key === "sizeBytes") return formatBytes(row[key]);
-  if (key === "filename" && safeLink(row.downloadUrl)) return `<a class="text-link" href="${escapeHtml(row.downloadUrl.startsWith("/") ? apiUrl(row.downloadUrl) : row.downloadUrl)}">${escapeHtml(row[key])}</a>`;
   return escapeHtml(row[key] ?? "-");
 }
 
 function renderTable() {
   const definition = viewDefinitions[state.view] ?? viewDefinitions.pipelines;
-  const rows = currentRows();
+  const matching = currentRows();
+  const rows=state.view==="artifacts"?matching.slice(0,state.artifactLimit||100):matching;
   const allRows = collectionForView(state.workspace, definition.key);
-  const totalRows = isPipelineView()?(state.pagination[definition.key]?.total ?? allRows.length):rows.length;
+  const totalRows = isPipelineView()?(state.pagination[definition.key]?.total ?? allRows.length):matching.length;
   $("table-title").textContent = definition.label;
   $("clear-metric").hidden = !state.metricFilter;
   const loading = isPipelineView() && Boolean(pipelineRequest || filterTimer);
@@ -213,9 +214,8 @@ function renderTable() {
   $("table-rows").setAttribute("aria-busy", String(loading));
   $("table-head").innerHTML = definition.columns.map((key) => `<th><button class="sort-button" data-sort="${key}">${columnLabels[key]} ${state.sortKey === key ? (state.sortDirection === "asc" ? "↑" : "↓") : "↕"}</button></th>`).join("") + "<th>Actions</th>";
   $("table-rows").innerHTML = rows.length ? rows.map((row) => {
-    const writeVisible = !state.config?.hideWriteActions;
-    const action = state.view === "projects" || state.view === "favorites" ? `<button class="row-action" data-action="favorite">${state.favorites.has(String(row.id)) ? "Unfavorite" : "Favorite"}</button>` : state.view === "pipelines" || state.view === "latest" ? `${writeVisible ? `<button class="row-action" data-action="retry">Retry</button><button class="row-action muted" data-action="cancel">Cancel</button>` : ""}<button class="row-action muted" data-action="pin">${state.pinned.has(String(row.pipelineId ?? row.id)) ? "Unpin" : "Pin"}</button>` : state.view === "schedules" ? (writeVisible ? `<button class="row-action" data-action="play">Run now</button>` : "") : "";
-    return `<tr data-row-id="${escapeHtml(row.id)}" class="${state.selected === row.id ? "selected" : ""}">${definition.columns.map((key) => `<td>${renderCell(row, key)}</td>`).join("")}<td class="actions">${action}${'<button class="row-action muted" data-action="inspect">Details</button>'}</td></tr>`;
+    const action = ["projects","favorites"].includes(state.view) ? `<button class="row-action" data-action="favorite">${state.favorites.has(String(row.id)) ? "Unfavorite" : "Favorite"}</button>` : ["latest","pipelines"].includes(state.view)?`<button class="row-action" data-action="pin">${state.pinned.has(pipelineIdentity(row))?"Unpin":"Pin"}</button>`:"";
+    return `<tr tabindex="0" aria-label="Open ${escapeHtml(titleOf(entityTypes[state.view],row))}" data-row-id="${escapeHtml(row.id)}" class="${state.selected === row.id ? "selected" : ""}">${definition.columns.map((key) => `<td>${entityCell(row,key)}</td>`).join("")}<td class="actions">${action}${'<button class="row-action" data-action="inspect">Details</button>'}</td></tr>`;
   }).join("") : `<tr><td colspan="${definition.columns.length + 1}">${loading ? "Loading pipelines…" : "No records match this view."}</td></tr>`;
   $("table-count").textContent = loading && !rows.length ? "Loading…" : `Showing ${rows.length} of ${totalRows}${isPipelineView() ? " matching pipelines" : ""}`;
   const loadMore = $("load-more-pipelines");
@@ -225,6 +225,8 @@ function renderTable() {
     loadMore.disabled = loading || Boolean(workspaceRequest);
     loadMore.textContent = loading ? "Loading…" : `Load ${Math.min(page?.limit ?? 0, Math.max(0, totalRows - rows.length))} more`;
   }
+  $("more-artifacts").hidden=state.view!=="artifacts"||rows.length>=matching.length;
+  $("audit").hidden=!state.config?.capabilities?.canAudit;
   const statuses = isPipelineView() ? Object.keys(state.workspace.dashboard.metrics.statusCounts) : [...new Set(allRows.flatMap((row) => [row.status, row.pipelineStatus].filter(Boolean)))];
   $("status-filter").innerHTML = `<option value="all">All statuses</option>${statuses.map((status) => `<option value="${escapeHtml(status)}">${escapeHtml(status)}</option>`).join("")}`;
   $("status-filter").value = state.status;
@@ -252,7 +254,7 @@ function renderDetails() {
   const jobsMarkup = state.detailJobsLoading && state.detailJobsKey === identity
     ? `<p class="metric-note">Loading jobs for this pipeline...</p>`
     : jobs.length
-      ? `<div class="detail-jobs" role="list">${jobs.map((job) => `<div class="detail-job" role="listitem"><div><b>${escapeHtml(job.name ?? job.job ?? "Job")}</b><small>${escapeHtml(job.stage ?? "pipeline")} · ${escapeHtml(job.runner ?? "runner")}</small></div><span>${statusBadge(job.status ?? "unknown")}</span><span>${formatDuration(job.durationSec)}</span></div>`).join("")}</div>`
+      ? `<div class="detail-jobs" role="list">${jobs.map((job) => `<div class="detail-job" role="listitem"><div><button class="entity" data-related-job="${escapeHtml(job.id)}">${escapeHtml(job.name ?? job.job ?? "Job")}</button><small>${escapeHtml(job.stage ?? "pipeline")} · ${escapeHtml(job.runner ?? "runner")}</small></div><span>${statusBadge(job.status ?? "unknown")}</span><span>${formatDuration(job.durationSec)}</span></div>`).join("")}</div>`
       : `<p class="metric-note">No jobs were returned for this pipeline.</p>`;
   const deployments = (row.productionDeployments ?? []).map((deployment) => `<div class="trace-line"><div><b>${escapeHtml(deployment.id)}</b><small>${escapeHtml(formatDate(deployment.deployedAt))} · ${deployment.failed === true ? "Required intervention" : deployment.failed === false ? "No intervention required" : "Outcome pending"}</small></div></div>`).join("");
   const outcome = row.policy ? (row.policy.allowed ? "Passes Atlas policy" : "Blocked by Atlas policy") : "Policy decision unavailable";
@@ -302,7 +304,7 @@ async function loadDetailJobs(row) {
 
 function renderClusters() {
   const clusters = state.workspace.dashboard.failureClusters;
-  $("failure-clusters").innerHTML = clusters.length ? clusters.map((cluster) => `<div class="cluster"><span class="cluster-icon">!</span><span><b>${escapeHtml(cluster.signature)}</b><small>${escapeHtml(cluster.projects.join(", "))}</small></span><span class="cluster-count">${cluster.count}x</span></div>`).join("") : `<p class="metric-note">No repeated failures detected.</p>`;
+  $("failure-clusters").innerHTML = clusters.length ? clusters.map((cluster) => `<button type="button" class="cluster" data-cluster="${escapeHtml(cluster.signature)}"><span class="cluster-icon">!</span><span><b>${escapeHtml(cluster.signature)}</b><small>${escapeHtml(cluster.projects.join(", "))}</small></span><span class="cluster-count">${cluster.count}x</span></button>`).join("") : `<p class="metric-note">No repeated failures detected.</p>`;
 }
 
 function render() {
@@ -342,7 +344,7 @@ function render() {
     syncState.innerHTML = `<span class="pulse"></span>${errors ? "Partial provider sync" : state.config.mode==="demo"?"Synthetic demo": "Provider snapshot"}`;
     syncState.classList.toggle("warning", Boolean(errors));
   }
-  $("start-pipeline").hidden = Boolean(!state.config?.capabilities?.canStartPipeline || state.config?.hideWriteActions || state.config?.readOnly);
+
   $("simulate-event").hidden = Boolean(state.config?.capabilities && !state.config.capabilities.canSimulate);
 }
 
@@ -474,6 +476,7 @@ function clearPendingQuery() {
 
 function queryChanged(debounce = false) {
   if (!state.workspace) return;
+  state.artifactLimit=100;
   updateControls(); if (!isPipelineView()) return renderTable();
   clearPendingQuery();
   pipelineQueryDirty = true;
@@ -489,7 +492,7 @@ function queryChanged(debounce = false) {
 
 function selectMetricFilter(filter) {
   if (!state.workspace) return;
-  resetFilters();
+  if(!isPipelineView())resetFilters();
   state.metricFilter = filter;
   state.view = "pipelines";
   render();
@@ -506,37 +509,17 @@ async function performAction(row, action) {
     return;
   }
   if (action === "pin") {
-    const key = String(row.pipelineId ?? row.id);
+    const key = pipelineIdentity(row);
     state.pinned.has(key) ? state.pinned.delete(key) : state.pinned.add(key);
     sessionStorage.setItem("pipeline-atlas-pinned-pipelines", JSON.stringify([...state.pinned]));
     renderTable();
     return;
   }
-  const isSchedule = state.view === "schedules";
-  const endpoint = isSchedule ? `/api/schedules/${encodeURIComponent(row.scheduleId ?? row.id)}/${action === "play" ? "play" : "take-ownership"}` : `/api/pipelines/${encodeURIComponent(row.pipelineId ?? row.id)}/${action}`;
-  const response = await fetch(apiUrl(endpoint), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: row.provider, projectId: row.projectId, pipelineId: row.pipelineId, scheduleId: row.scheduleId, ref: row.ref }) });
-  let result = {};
-  try { result = await response.json(); } catch { /* structured server errors are preferred, but never throw from the UI */ }
-  state.notice = response.ok ? "Action submitted to the provider." : result.error ?? "Action unavailable in the current mode.";
-  render();
-  if (response.ok) await loadWorkspace();
 }
-
-async function startPipeline() {
-  const project = (state.workspace?.projects ?? []).find((item) => item.provider === "gitlab");
-  if (!project) { state.notice = "Start pipeline requires a configured GitLab project."; render(); return; }
-  const branch = window.prompt("Branch or tag", project.defaultBranch ?? "main");
-  if (!branch) return;
-  const variableText = window.prompt("Pipeline variables as JSON", "{}");
-  let variables = {};
-  if (variableText) { try { variables = JSON.parse(variableText); } catch { state.notice = "Variables must be valid JSON."; render(); return; } }
-  const response = await fetch(apiUrl("/api/pipelines/start"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "gitlab", projectId: project.providerProjectId ?? project.id, branch, variables }) });
-  const result = await response.json();
-  state.notice = response.ok ? "Pipeline created." : result.error ?? "Unable to create pipeline.";
-  render();
-  if (response.ok) await loadWorkspace();
-}
-
+document.addEventListener("keydown",e=>{
+ if(e.target.matches?.("tr[data-row-id]")&&["Enter"," "].includes(e.key)){e.preventDefault();e.target.click();}
+});
+$("more-artifacts").onclick=()=>{state.artifactLimit=(state.artifactLimit||100)+100;renderTable();};
 document.addEventListener("click", async (event) => {
   const authAction = event.target.closest("[data-auth-action]");
   if (authAction?.dataset.authAction === "logout") {
@@ -583,9 +566,20 @@ document.addEventListener("click", async (event) => {
     $("controls")?.scrollIntoView({ behavior: "smooth", block: "center" });
     return;
   }
+  const timeline=event.target.closest("[data-timeline]");
+  if(timeline)return inspect({runKey:timeline.dataset.timeline},"run","deployment");
+  const cluster=event.target.closest("[data-cluster]");
+  if(cluster)return inspect(state.workspace.clusters.find(c=>c.signature===cluster.dataset.cluster),"cluster");
+  const related=event.target.closest("[data-related-job]");
+  if(related){
+    const job=[...state.detailJobs,...state.workspace.jobs].find(j=>j.id===related.dataset.relatedJob);
+    if(job)return inspect(job,"job");
+  }
+  if(event.target.closest("a"))return;
   const row = event.target.closest("[data-row-id]");
   if (!row) return;
-  const item = collectionForView(state.workspace, viewDefinitions[state.view]?.key ?? "pipelines").find((entry) => String(entry.id) === row.dataset.rowId);
+  const item = currentRows()[Array.from(row.parentElement.rows||row.parentElement.children).indexOf(row)];
+  if(String(item?.id)!==row.dataset.rowId)return;
   if (!item) return;
   const action = event.target.closest("[data-action]");
   if (action && action.dataset.action !== "inspect") {
@@ -593,10 +587,9 @@ document.addEventListener("click", async (event) => {
     try { await performAction(item, action.dataset.action); } catch (error) { state.notice = error.message; render(); }
     return;
   }
-  if(!isPipelineView() && state.view!=="latest") {
-    $("record-title").textContent=viewDefinitions[state.view].label+" · "+(item.name??item.project??item.signature??"Details");
-    $("record-body").textContent=JSON.stringify(item,null,2);$("record").showModal();return;
-  }
+  const type=entityTypes[state.view];
+  const target=event.target.closest("[data-open]")?.dataset.open??type;
+  if(type!=="run"||target!=="run")return inspect(item,target,type);
   if (isPipelineView() || state.view === "latest") {
     state.selected = item.id;
     state.selectedRow = item;
@@ -607,7 +600,7 @@ document.addEventListener("click", async (event) => {
     row.classList.add("selected");
     renderDetails();
     loadDetailJobs(item);
-    if (action) $("controls").scrollIntoView({ block: "start" });
+    inspect(item,"run");
   }
 });
 
@@ -634,12 +627,10 @@ $("clear-metric").addEventListener("click", () => {
   queryChanged();
 });
 
-$("start-pipeline").addEventListener("click", () => startPipeline().catch((error) => { state.notice = error.message; render(); }));
-
 function safeLink(value) {
   if (typeof value!=="string")return false;
-  if(value.startsWith("/api/artifacts/")&&!value.includes("\\"))return true;
-  try {const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password;} catch{return false;}
+  if(/^\/api\/artifacts\/[^/?#\\]+\/download\?/.test(value))return [...new URL(value,window.location.origin).searchParams.keys()].every(k=>["provider","projectId","jobId","buildNumber","artifactId","artifactPath"].includes(k));
+  try {const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash&&!/\s|\\/.test(value);} catch{return false;}
 }
 const storageKey = key=>JSON.stringify([basePath,state.auth?.principal?.provider,state.auth?.principal?.user,key]);
 const saved=()=>JSON.parse(window.localStorage.getItem(storageKey("views"))??"[]");
@@ -651,6 +642,7 @@ function updateControls() {
   const views=saved();
   $("saved").innerHTML='<option value="">Open saved view…</option>'+views.map((v,i)=>'<option value="'+i+'">'+escapeHtml(v.name)+'</option>').join("");
   $("remove-view").disabled=!views.some(v=>v.href===window.location.href);
+  $("remove-view").title=$("remove-view").disabled?"Save this view before removing it.":"Remove saved view";
 }
 $("chips").onclick=e=>{const k=e.target.dataset.remove;if(k){state[k]=k==="status"?"all":"";$(filterFields[k]).value=state[k];queryChanged();}};
 $("save-view").onclick=()=>{
@@ -708,12 +700,12 @@ async function jsonRequest(path,body) {
 }
 $("simulate-event").onclick=()=>$("simulation").showModal();
 async function simulate(body){
-  try{await jsonRequest("/api/simulate",body);$("simulation").close();resetFilters();state.metricFilter="";state.view="pipelines";await loadWorkspace();}
+  try{const created=await jsonRequest("/api/simulate",body);$("simulation").close();resetFilters();state.metricFilter="";state.view="pipelines";await loadWorkspace();if(created.pipeline)await inspect(created.pipeline,"run");}
   catch(e){$("simulation").querySelector('[role=status]').textContent=e.message;}
 }
 $("sim-form").onsubmit=e=>{
   e.preventDefault();const {provider,job,artifact,model,...pipeline}=Object.fromEntries(new FormData(e.target));
-  simulate({provider,pipeline:{...pipeline,updatedAt:new Date().toISOString(),ml:{model},failureSignature:pipeline.status==="failed"?job:null},jobs:job?[{name:job,status:pipeline.status}]:[],artifacts:artifact?[{name:artifact}]:[]});
+  simulate({provider,pipeline:{...pipeline,updatedAt:new Date().toISOString(),ml:{model},failureSignature:pipeline.status==="failed"?job:null},jobs:job?[{name:job,status:pipeline.status}]:[],artifacts:artifact?[{name:artifact,...(job?{job,jobId:0}:{})}]:[]});
 };
 $("reset-demo").onclick=()=>{if(window.confirm("Remove all simulation events from this demo?"))simulate({reset:true});};
 async function manage(body){
@@ -732,7 +724,7 @@ async function manage(body){
       const div=document.createElement("div");
       div.textContent=[r.id,r.reference,r.enabled?"Enabled":"Disabled",r.lastSync||"No sync yet",r.error||"",String(r.events??0)+" events",r.checkpoint?"Cursor saved":""].join(" · ");
       for(const action of ["edit","test","sync","backfill","disable"]){
-        const b=document.createElement("button");b.className="ghost-button";b.textContent=action;b.disabled=!r.enabled&&action!=="edit";
+        const b=document.createElement("button");b.className="ghost-button";b.textContent=action;b.disabled=!r.enabled&&action!=="edit";if(b.disabled)b.title="Edit and enable the connection first.";
         b.onclick=()=>{if(action==="edit"){for(const k of ["id","reference","interval"])$("connection").elements.namedItem(k).value=r[k];}else manage({id:r.id,action});};div.append(b);
       }
       $("connections").append(div);
@@ -743,12 +735,245 @@ async function manage(body){
 $("manage").onclick=()=>{$("providers").showModal();manage();};
 $("connection").onsubmit=e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));manage({...body,interval:Number(body.interval),action:"save"});};
 setInterval(()=>{
-  if(paused||document.visibilityState!=="visible"||pipelineRequest||pipelineQueryDirty||state.pagination.pipelines?.page>1)return;
+  if($("record").open||paused||document.visibilityState!=="visible"||pipelineRequest||pipelineQueryDirty||state.pagination.pipelines?.page>1)return;
   loadWorkspace().catch(showError);
 },30000);
 setInterval(()=>{
   const age=(Date.now()-Date.parse(state.workspace?.dashboard.generatedAt))/1000;
   $("freshness").textContent=paused?"Refresh paused":age>90?"Snapshot is "+Math.floor(age)+" seconds old · Refresh to update.":"";
 },1000);
+
+
+
+// Drill into one consistent inventory, independent of the visible page and filters.
+const esc=escapeHtml;
+const entityTypes={overview:"run",pipelines:"run",latest:"run",projects:"project",favorites:"project",schedules:"schedule",jobs:"job",artifacts:"artifact",branches:"branch",failures:"cluster"};
+const sameProject=(a,b)=>a.provider===b.provider&&String(a.providerProjectId??a.projectId??a.project??a.name)===String(b.providerProjectId??b.projectId??b.project??b.name);
+const belongs=(child,run)=>sameProject(child,run)&&(child.runKey?child.runKey===run.id:String(child.pipelineId??child.buildNumber)===String(run.pipelineId??run.id));
+const titleOf=(type,r)=>({run:(r.project||"Run")+" #"+(r.pipelineId??r.id)+" · "+r.status,job:r.name,branch:r.name,project:r.path||r.name,artifact:r.filename,schedule:r.description,cluster:r.signature})[type]||r.id;
+function external(url,text){
+ if(!safeLink(url)||url.startsWith("/"))return "";
+ return '<a class="entity" rel="noopener noreferrer" target="_blank" href="'+esc(url)+'">'+esc(text)+' ↗</a>';
+}
+function entityCell(row,key){
+ const type=entityTypes[state.view];
+ const open=(label,target=type)=>'<button class="entity" data-open="'+target+'">'+esc(label)+'</button>';
+ if(key==="provider"&&row.webUrl&&!row.simulated)return external(row.webUrl,row.providerLabel||row.provider)||renderCell(row,key);
+ if(key==="project")return open(row.project,"project");
+ if(key==="branch"&&row.branch)return open(row.branch,"branch");
+ if(key==="name"||key==="filename"||key==="signature"||key==="description"||key==="pipelineId")return row[key]!=null?open(row[key],key==="pipelineId"?"run":type):"—";
+ if(["actor","commit"].includes(key)&&row[key])return (!row.simulated&&external(row[key+"Url"],row[key]))||open(row[key],type==="branch"?"branch":"run");
+ if(key==="job"&&row.job)return row.jobId==null?esc(row.job):open(row.job,"job");
+ return renderCell(row,key);
+}
+let trail=[], inventory, generation=0;
+const dialog=$("record");
+const content=$("record-body");
+function button(label,fn,cls="entity"){
+ const el=document.createElement("button");el.type="button";el.className=cls;el.textContent=label;el.onclick=fn;return el;
+}
+function textBlock(el,tag,text,cls=""){
+ const node=document.createElement(tag);node.className=cls;node.textContent=text;el.append(node);return node;
+}
+function recordScreen(title){
+ $("record-title").textContent=title;
+ content.replaceChildren();
+ if(!dialog.open)dialog.showModal();
+ dialog.scrollTop=0;
+ $("record-title").focus({preventScroll:true});
+}
+dialog.addEventListener("close",()=>{generation++;trail=[];});
+function findTarget(row,type,source,w){
+ if(source===type)return row;
+ if(type==="project")return w.projects.find(p=>sameProject(row,p));
+ if(type==="branch")return w.branches.find(b=>sameProject(row,b)&&b.name===row.branch);
+ if(type==="run")return w.dashboard.pipelines.find(r=>row.runKey?r.id===row.runKey:belongs(row,r));
+ if(type==="job")return w.jobs.find(j=>sameProject(j,row)&&String(row.jobId)===String(j.jobId)&&(!row.runKey||row.runKey===j.runKey));
+}
+async function inspect(row,type,source=type){
+ const ticket=++generation;
+ trail=[];recordScreen("Loading details…");
+ try{
+  const ws=await jsonRequest("/api/workspace");
+  if(ticket!==generation||!dialog.open)return;
+  inventory=ws;
+  const selected=findTarget(row,type,source,ws);
+  if(!selected){recordScreen("Record unavailable");textBlock(content,"p","No linked "+type+" was synchronized for this record. Refresh or inspect the provider source.");return;}
+  drill(type,selected);
+ }catch(e){if(ticket===generation){recordScreen("Could not load details");textBlock(content,"p",e.message+" · Refresh and try again.");}}
+}
+function drill(type,r,back=false){
+ if(!back){if(trail.length)trail.at(-1).scroll=dialog.scrollTop;trail.push({type,r});}
+ const w=inventory;
+ const all=w.dashboard.pipelines;
+ const isCluster=type==="cluster";
+ const runs=all.filter(x=>isCluster?x.failureSignature===r.signature&&["failed","timed_out"].includes(x.status):
+ type==="run"?x.id===r.id&&x.provider===r.provider:
+ ["job","artifact"].includes(type)?belongs(r,x):
+ sameProject(r,x)&&(type!=="branch"||x.branch===r.name)&&(type!=="schedule"||(r.lastPipelineId!=null?String(x.pipelineId)===String(r.lastPipelineId):x.branch===r.ref)))
+ .sort((a,b)=>Date.parse(b.updatedAt||b.startedAt)-Date.parse(a.updatedAt||a.startedAt));
+ const run=runs[0];
+ const linked=x=>runs.some(y=>belongs(x,y));
+ const jobs=w.jobs.filter(j=>linked(j)&&(type!=="artifact"||(r.jobId!=null?String(r.jobId)===String(j.jobId??j.id):r.job===j.name)));
+ const artifacts=w.artifacts.filter(a=>linked(a)&&(type!=="job"||(a.jobId!=null?String(a.jobId)===String(r.jobId??r.id):a.job===r.name)));
+ const projects=w.projects.filter(x=>sameProject(x,r)||runs.some(y=>sameProject(x,y)));
+ const branches=w.branches.filter(x=>type==="project"?sameProject(x,r):runs.some(y=>sameProject(x,y)&&x.name===y.branch));
+ const title=titleOf(type,r);
+ recordScreen(title);
+ dialog.dataset.entity=type;dialog.dataset.id=r.id??r.signature;
+ const header=textBlock(content,"div","","breadcrumbs");
+ header.append(button(viewDefinitions[state.view]?.label||"Overview",()=>dialog.close()));
+ trail.slice(0,-1).forEach(({type:t,r:item},i)=>{header.append(" › ",button(titleOf(t,item),()=>{trail.length=i+1;drill(t,item,true);}));});
+ const simulated=state.config.mode==="demo"||r.simulated;
+ textBlock(content,"p",[simulated?"Simulated data":"Synchronized data",type,r.provider,r.project,r.status||r.pipelineStatus].filter(Boolean).join(" · "),"eyebrow");
+ const facts=textBlock(content,"dl","","facts");
+ const fact=(label,value)=>{
+  if(typeof value==="string"&&/^\d{4}-\d\d-\d\dT/.test(value)&&Number.isFinite(Date.parse(value)))value=new Date(value).toISOString().slice(0,19).replace("T"," ")+" UTC";
+  textBlock(facts,"dt",label);textBlock(facts,"dd",value==null||value===""?"Not reported":typeof value==="object"?JSON.stringify(value):String(value));};
+ const links=(title,kind,items)=>{
+  if(!items.length)return;
+  const box=textBlock(content,"section","","relations");textBlock(box,"h3",title+" · "+items.length);
+  const list=textBlock(box,"div","","link-list");
+  for(const item of items){
+   const context=["branch","job","artifact","schedule"].includes(kind)?[item.project,item.pipelineId!=null?"#"+item.pipelineId:null,item.attempt!=null?"attempt "+item.attempt:null].filter(Boolean).join(" · "):"";
+   list.append(button([context,titleOf(kind,item)].filter(Boolean).join(" · "),()=>drill(kind,item)));
+  }
+ };
+ const source=(url,label)=>{const html=!simulated&&external(url,label);if(html)content.insertAdjacentHTML("beforeend",html+" ");return Boolean(html);};
+ if(!isCluster&&!source(r.webUrl,"Open provider "+type))textBlock(content,"p",simulated?"Simulation has no external provider page.":"Provider page unavailable. No safe source URL was synchronized.","hint");
+ if(type==="run"){
+  fact("Run",r.pipelineId??r.id);fact("Workflow",r.workflow);fact("Ref",r.branch);fact("Commit",r.sha||r.commit);fact("Actor",r.actor);fact("Attempt",r.attempt);fact("Duration",formatDuration(r.durationSec));fact("Risk",r.risk?.reasons?.join(" · ")||"No recorded risk signals");
+  source(r.commitUrl,"Commit");source(r.actorUrl,"Actor");source(r.securityEvidence,"Security evidence");
+ }
+ if(type==="branch"){
+  fact("Failure streak",r.failureStreak);fact("Commit",r.sha||r.commit);fact("Last update",r.updatedAt);
+  source(r.commitUrl,"Commit");
+  const matches=runs.filter(x=>r.sha?x.sha===r.sha:r.commit&&x.commit===r.commit);
+  if(matches.length)links(r.sha?"Runs at this commit":"Matching commit prefixes","run",matches);
+  else textBlock(content,"p","No run was synchronized for the displayed commit. Other branch runs are listed below.");
+ }
+ if(type==="project"){fact("Path",r.path);fact("Owner",r.owner);fact("Latest result",r.health);fact("Pass rate",r.successRate);}
+ if(type==="schedule"){
+  fact("Ref",r.ref);fact("Schedule",r.cron);fact("Time zone",r.timezone);fact("Last run",r.lastRunAt);fact("Next run",r.active===false?"Paused":r.nextRunAt||"Provider has not supplied a next run time.");
+  if(r.lastPipelineId&&!run)textBlock(content,"p","The last run is outside synchronized history.");
+  if(!r.lastPipelineId)textBlock(content,"p","Last run ID unavailable. Runs below share this ref and may have other triggers.");
+ }
+ if(type==="job"){
+  fact("Stage",r.stage);fact("Duration",formatDuration(r.durationSec));fact("Runner",r.runner);fact("Attempt",r.attempt);fact("Failure reason",r.failureReason);fact("Dependencies",r.dependencies?.join(", "));
+  source(r.logUrl,"Job log");if(!r.logUrl&&!r.webUrl)textBlock(content,"p","Provider log URL unavailable.","hint");
+  textBlock(content,"h3","Steps");
+  if(!r.steps?.length)textBlock(content,"p","Step details were not provided.");
+  for(const s of r.steps||[])textBlock(content,"p",[s.name,s.status,s.durationSec!=null?formatDuration(s.durationSec):null].filter(Boolean).join(" · "));
+  const retries=jobs.filter(j=>j.name===r.name&&j.id!==r.id);
+  if(!retries.length)textBlock(content,"p","No other attempts were synchronized for this job.");
+  links("Other attempts","job",retries);
+ }
+ if(type==="artifact"){
+  for(const k of ["kind","sizeBytes","digest","createdAt","expireAt","retention","job","registry","repository","tag","signed","signatureStatus","model","dataset","feature"])if(k in r||["kind","sizeBytes","digest","createdAt","expireAt","retention","job"].includes(k))fact(({kind:"Type",sizeBytes:"Bytes",createdAt:"Created",expireAt:"Expires",signatureStatus:"Signature status"})[k]||k,r[k]);
+  fact("Branch",run?.branch||r.branch);
+  if(run?.ml&&Object.keys(run.ml).length){fact("ML inputs",run.ml);fact("Metrics",run.metrics);}
+  source(r.sbom,"SBOM");source(r.provenance,"Provenance");
+  const reason=simulated?"Simulated artifact. No file was uploaded.":r.expired||r.expireAt&&Date.parse(r.expireAt)<=Date.now()?"Retention expired.":!safeLink(r.downloadUrl)?"No authorized file link was provided.":r.downloadUrl.startsWith("/")&&!state.config.capabilities.canDownload?"Download permission required.":"";
+  if(reason)textBlock(content,"p","Download unavailable · "+reason,"hint");
+  else if(r.downloadUrl.startsWith("/")){const a=textBlock(content,"a","Download artifact","entity");a.href=apiUrl(r.downloadUrl);}
+  else source(r.downloadUrl,"Download with provider authorization");
+ }
+ if(isCluster){
+  const times=runs.map(x=>Date.parse(x.updatedAt||x.startedAt)).filter(Number.isFinite);
+  const recent=times.filter(t=>Date.now()-t<86400000).length,previous=times.filter(t=>Date.now()-t>=86400000&&Date.now()-t<172800000).length;
+  fact("Severity",runs.length>=5?"High":runs.length>=2?"Repeated":"Isolated");
+  fact("Evidence",runs.length+" failed or timed-out runs with this exact signature");
+  fact("First seen",times.length?new Date(Math.min(...times)).toISOString():null);
+  fact("Last seen",times.length?new Date(Math.max(...times)).toISOString():null);
+  fact("Last 24 h / prior 24 h",recent+" / "+previous);
+  fact("Providers",[...new Set(runs.map(x=>x.provider))].join(", "));
+  const signals=[
+    ["Flaky tests",x=>x.flakyTests>0],
+    ["Queue waits above 60 s",x=>x.queueWaitSec>60],
+    ["Failed scans",x=>x.scanStatus==="failed"],
+    ["Reported ML drift",x=>x.ml?.drift===true||x.ml?.drift==="detected"],
+    ["Explicitly unsigned images",x=>artifacts.some(a=>belongs(a,x)&&a.kind==="image"&&a.signed===false)],
+    ["Reported missing artifacts",x=>x.artifactsMissing===true],
+    ["Stale schedule reported",x=>x.scheduleStale===true]
+  ];
+  for(const [label,match]of signals){const n=runs.filter(match).length;if(n)fact(label,n+" affected runs");}
+  textBlock(content,"p","One failure is isolated, two to four are repeated, five or more are high. Compare the failed job logs, commits and runners across the affected runs.");
+ }
+ if(["run","job","schedule"].includes(type))actionPanel(type,r,run);
+ if(type!=="project")links("Projects","project",projects);
+ if(type!=="branch")links("Branches","branch",branches);
+ if(type!=="run")links(type==="schedule"&&r.lastPipelineId?"Last run":"Runs","run",runs);
+ if(type!=="job")links("Jobs","job",jobs);
+ if(type!=="artifact")links("Artifacts","artifact",artifacts);
+ if(type==="project"||type==="branch")links("Schedules","schedule",w.schedules.filter(s=>sameProject(r,s)&&(type==="project"||r.name===s.ref)));
+ if(!isCluster)links("Risk clusters","cluster",w.dashboard.failureClusters.filter(c=>runs.some(y=>y.failureSignature===c.signature)));
+ if(back)dialog.scrollTop=trail.at(-1).scroll||0;
+}
+async function actionPanel(kind,row,run){
+ const panel=textBlock(content,"section","","commands");
+ textBlock(panel,"h3","Provider actions");
+ const status=textBlock(panel,"p","Checking access…","hint");
+ try{
+  const rules=await jsonRequest("/api/actions?"+new URLSearchParams({kind,id:row.id}));
+  if(!rules.actions.length){
+   status.textContent=rules.reason;
+   const disabled=button(kind==="schedule"?"Trigger":"Rerun / cancel",null,"ghost-button");disabled.disabled=true;disabled.title=rules.reason;panel.append(disabled);return;
+  }
+  status.textContent="Review a request before sending it.";
+  for(const rule of rules.actions){
+   panel.append(button(rule.label,()=>{
+    const form=textBlock(panel,"form","","confirm");
+    panel.querySelectorAll("button").forEach(b=>b.hidden=true);
+    textBlock(form,"h4","Confirm · "+rule.label);
+    textBlock(form,"p",[row.provider,row.projectId,"Run "+(row.pipelineId??"new"),row.ref||run?.branch,run?.sha||run?.commit,row.name||row.description].filter(Boolean).join(" · "));
+    textBlock(form,"p",rule.effect+" This can deploy changes, interrupt work or incur compute charges.");
+    for(const [key,choices] of Object.entries(rule.inputs)){
+     const label=textBlock(form,"label",key);
+     const select=textBlock(label,"select","");select.name=key;
+     for(const choice of choices)textBlock(select,"option",choice).value=choice;
+    }
+    if(!Object.keys(rule.inputs).length)textBlock(form,"p","No additional parameters.");
+    const key=crypto.randomUUID();
+    const send=button("Confirm "+rule.label,async()=>{
+     if(send.disabled)return;
+     send.disabled=true;back.disabled=true;send.textContent="Submitting…";
+     try{
+      const result=await jsonRequest("/api/actions",{key,confirm:true,kind,id:row.id,op:rule.op,inputs:Object.fromEntries(new FormData(form))});
+      form.remove();status.textContent="Provider accepted the request. Waiting for synchronization…";
+      for(let i=0;i<6;i++){
+       if(i)await new Promise(done=>setTimeout(done,2500));
+       await loadWorkspace();
+       if(!panel.isConnected||!dialog.open)return;
+       const ws=await jsonRequest("/api/workspace");
+       const next=ws.dashboard.pipelines.find(x=>x.native&&sameProject(row,x)&&result.runId&&String(x.pipelineId)===result.runId);
+       if(next&&(String(result.runId)!==String(row.pipelineId)||next.attempt!==run?.attempt||next.status!==run?.status||next.updatedAt!==run?.updatedAt)){
+         inventory=ws;status.textContent="Synchronized · ";status.append(button(titleOf("run",next),()=>drill("run",next)));return;
+       }
+      }
+      status.textContent="Request accepted. Updated run not confirmed yet. Check the provider before retrying. ";
+      status.append(button("Latest pipelines",()=>{dialog.close();document.querySelector('nav [data-view="latest"]').click();}));
+     }catch(e){status.textContent=e.message+" Review the audit log before submitting another request.";form.remove();}
+    },"primary-button");
+    const back=button("Go back",()=>{form.remove();panel.querySelectorAll("button").forEach(b=>b.hidden=false);},"ghost-button");
+    form.onsubmit=e=>e.preventDefault();form.append(send,back);back.focus();
+   },"ghost-button"));
+  }
+ }catch(e){status.textContent="Actions unavailable. "+e.message;}
+}
+$("audit").onclick=async()=>{
+ recordScreen("Provider action history");
+ try{
+  const {rows}=await jsonRequest("/api/actions?audit=1");
+  if(!rows.length)textBlock(content,"p","No actions recorded.");
+  for(const {data,code} of rows){
+   const box=textBlock(content,"section","","relations");
+   textBlock(box,"h3",[data.provider,data.project,data.op].join(" · "));
+   textBlock(box,"p",[data.at,data.actor,"Original "+data.original,"HTTP "+(data.http??"unknown"),code===202?"Accepted":code?"Check provider":"Pending or interrupted",data.runId?"Run "+data.runId:""].filter(Boolean).join(" · "));
+   textBlock(box,"small","Input hash "+data.inputHash);
+   if(data.runId)box.append(button("Inspect run #"+data.runId,()=>inspect({provider:data.provider,projectId:data.project,pipelineId:data.runId},"run","audit")));
+  }
+ }catch(e){textBlock(content,"p",e.message);}
+};
+
 restoreView();
 loadWorkspace().catch(showError);

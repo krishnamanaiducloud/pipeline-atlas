@@ -208,3 +208,32 @@ dialog button {margin:.35rem .4rem .35rem 0}
 [data-theme=dark] .status-tab.active {outline:2px solid #a2b9ee}
 [data-theme=dark] .trace-score {color:#dde8ff}
 #record-body,#rejected {overflow-wrap:anywhere;white-space:pre-wrap}
+
+tr[data-row-id],button.cluster {cursor:pointer}
+button.cluster {display:flex;width:100%;background:var(--paper);color:var(--ink);text-align:left;border:1px solid var(--line);border-radius:10px;padding:12px}
+button.cluster:hover,.relations .entity:hover {background:var(--indigo-wash)}
+.entity {color:var(--indigo);background:none;border:0;font:inherit;font-weight:650;cursor:pointer;text-align:left;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px;padding:3px 0;overflow-wrap:anywhere}
+.entity:hover {text-decoration-thickness:2px}
+#record {width:min(48rem,94vw);max-width:94vw;padding:clamp(16px,3vw,32px)}
+#record>form {float:right}
+#record-title {margin:8px 0;overflow-wrap:anywhere}
+#record-body {white-space:normal;line-height:1.5}
+#record-body h3 {margin:0 0 6px;font-size:1rem}
+#record-body .eyebrow {color:var(--indigo);font-size:.82rem;letter-spacing:.06em}
+#record-body .hint {color:var(--muted);font-size:.9rem}
+.facts {display:grid;grid-template-columns:minmax(92px,30%) 1fr;margin:1rem 0;background:var(--canvas);border-radius:12px;padding:14px;gap:8px 12px}
+.facts:empty {display:none}
+.facts dt {color:var(--muted);text-transform:capitalize}
+.facts dd {margin:0;font-weight:550}
+.commands,.relations {border-top:1px solid var(--line);padding:14px 0;margin-top:8px}
+.link-list {max-height:14rem;overflow:auto;display:flex;flex-wrap:wrap;gap:5px;padding:3px}
+.link-list .entity {border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:0;font-size:.9rem}
+.commands button:disabled {cursor:not-allowed;opacity:1;color:var(--muted)}
+.confirm {background:var(--canvas);border-left:4px solid var(--indigo);padding:12px}
+.confirm h4 {margin:0}
+
+@media(max-width:520px){
+ .facts {grid-template-columns:minmax(106px,36%) minmax(0,1fr);font-size:.88rem;gap:9px 10px;padding:12px}
+ .facts dt {text-transform:none}
+ #record-body .entity {min-height:36px}
+}

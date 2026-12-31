@@ -184,7 +184,7 @@ export class GitLabClient {
     const sourceProjects = asArray(await this.listProjects(groups)).slice(0, this.maxProjects);
     log("info", "gitlab_projects_discovered", { groups: groups.length, projects: sourceProjects.length, truncated: sourceProjects.length >= this.maxProjects });
     const projects = sourceProjects.map((project) => ({
-      id: String(project.id),
+      id: String(project.id), providerProjectId:String(project.id),
       provider: this.provider,
       providerLabel: "GitLab CI",
       groupId: String(project.__groupId ?? project.namespace?.id ?? ""),
@@ -242,7 +242,7 @@ export class GitLabClient {
         owner: project.namespace?.full_path ?? "GitLab",
         commit: shortSha(pipeline.sha),
         failureSignature: null,
-        webUrl: pipeline.web_url,
+        webUrl: pipeline.web_url, sha:pipeline.sha, commitUrl:pipeline.sha?project.web_url+"/-/commit/"+encodeURIComponent(pipeline.sha):null,
         risk: calculateRisk({ status: pipeline.status, failedTests: 0, flakyTests: 0, vulnerabilities: { critical: 0, high: 0 }, durationSec: pipeline.duration ?? 0, changedFiles: 0 })
       }));
       const normalizedSchedules = asArray(schedules).map((schedule) => ({
@@ -261,7 +261,7 @@ export class GitLabClient {
         nextRunAt: schedule.next_run_at,
         lastPipelineStatus: schedule.last_pipeline?.status ?? "never",
         owner: schedule.owner?.name ?? schedule.owner?.username ?? "Unassigned",
-        webUrl: project.web_url
+        webUrl: project.web_url+"/-/pipeline_schedules/"+schedule.id, lastPipelineId:schedule.last_pipeline?.id, lastRunAt:schedule.last_pipeline?.updated_at
       }));
       const normalizedBranches = asArray(branches).map((branch) => ({
         id: `gitlab-${projectId}-branch-${branch.name}`,
@@ -272,7 +272,7 @@ export class GitLabClient {
         group: project.__groupName ?? project.namespace?.full_path ?? "",
         project: projectName,
         name: branch.name,
-        commit: shortSha(branch.commit?.id),
+        commit: shortSha(branch.commit?.id), sha:branch.commit?.id, commitUrl:branch.commit?.id?project.web_url+"/-/commit/"+encodeURIComponent(branch.commit.id):null,
         pipelineStatus: "unknown",
         updatedAt: branch.commit?.committed_date,
         webUrl: `${project.web_url}/-/tree/${encodeURIComponent(branch.name)}`
@@ -304,7 +304,7 @@ export class GitLabClient {
         projectId: String(projectId),
         project: projectName,
         job: job.name,
-        jobId: job.jobId,
+        jobId: job.jobId, pipelineId:job.pipelineId, createdAt:job.startedAt,
         filename: artifact.filename,
         sizeBytes: artifact.size ?? 0,
         expireAt: artifact.expire_at,

@@ -1,3 +1,9 @@
+# 0.0.29 release controls
+
+Provider mutations are off by default. The server checks the native record, project allowlist, role, input choices, separate HTTPS write connection and PostgreSQL reservation. Provider redirects are not followed for writes. No operational writes are available for simulated or imported records. Browser verification uses isolated provider fixtures. Live provider permissions are deployment-specific.
+
+The signed-repository exception for KSV-0125 is limited to the existing Pipeline Atlas Docker Hub repository after signature verification. Keep the Medium policy finding visible. Check each new image for vulnerabilities separately. The versioned notes below describe earlier artifacts.
+
 # Pipeline Atlas 0.0.28 candidate security review
 
 December 31, 2026. Local verification only. Both production and debug images have a shell-free runtime. The final copy sets explicit read and traversal permissions for an arbitrary non-root UID. The Kubernetes chart sets 65532 for the pod UID and GID and delegates identity to OpenShift admission on that platform. Workloads set the release namespace explicitly. Use a dedicated namespace.

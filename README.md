@@ -2,9 +2,9 @@
 
 ## Install Pipeline Atlas
 
-Pipeline Atlas collects read-only pipeline evidence. GitLab CI, GitHub Actions and Jenkins have built-in clients. Other systems can send versioned canonical events or supply a compatible HTTPS feed. Simulation is opt-in and isolated from operational metrics. The [Artifact Hub listing](https://artifacthub.io/packages/helm/pipeline-atlas-helm/pipeline-atlas-helm) indexes an OCI chart hosted on Docker Hub.
+Pipeline Atlas collects pipeline evidence with read-only access by default. GitLab CI, GitHub Actions and Jenkins have built-in clients. Other systems can send versioned canonical events or supply a compatible HTTPS feed. Simulation is opt-in and isolated from operational metrics. The [Artifact Hub listing](https://artifacthub.io/packages/helm/pipeline-atlas-helm/pipeline-atlas-helm) indexes an OCI chart hosted on Docker Hub.
 
-This checkout targets **0.0.28**. Check that the version is published before using OCI. For an unpublished candidate, use the source chart and an image you built and loaded into your cluster. Do not mix the candidate chart with an older application.
+This checkout targets **0.0.29**. Check that the version is published before using OCI. For an unpublished candidate, use the source chart and an image you built and loaded into your cluster. Do not mix the candidate chart with an older application.
 
 ### Prerequisites and quick start
 
@@ -14,7 +14,7 @@ Use Kubernetes 1.25 or later, kubectl with the intended context, Helm 3 with OCI
 kubectl config current-context
 export NS=atlas-demo RELEASE=atlas
 export REF=oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm
-export VERSION=0.0.28
+export VERSION=0.0.29
 helm show chart "$REF" --version "$VERSION"
 helm upgrade --install "$RELEASE" "$REF" --version "$VERSION" \
   -n "$NS" --create-namespace --wait --timeout 5m \
@@ -65,6 +65,52 @@ kubectl -n atlas get pods,services,pdb
 The database file contains a PostgreSQL connection URI. Require verified TLS in production. The provider file contains only approved environment variables, for example `DELIVERY_INGEST_SECRET` or the read-only GitLab configuration. A single replica can use the same database. To change the Secret name override `history.existingSecret`. All pods must share the same SSO session Secret. Restart the Deployment after rotating referenced environment Secrets. Favorites and saved filters are browser-local, scoped by base path and signed-in user. Anonymous users sharing a browser profile share those preferences.
 
 The default installation has no providers and shows an empty workspace. Enable read-only provider access through `secret.existingSecret`. Keep `API_READ_ONLY=true`. To limit callers on a policy-enforcing CNI set `networkPolicy.enabled=true` and provide explicit Kubernetes peers under `networkPolicy.ingressFrom`. Allow only your gateway and monitoring callers. Configure egress separately for DNS, PostgreSQL, identity and approved provider endpoints.
+
+
+### Inspect a run or related record
+
+Click a row, use **Details**, or focus a row and press Enter or Space. Follow the links between projects, branches, schedules, runs, jobs, artifacts and risk evidence. Use the breadcrumb to return or Escape to close without changing the list. Links marked ↗ open a provider page in a separate tab. An absent URL, expired retention or missing permission is explained in the details. A schedule without a last-run ID shows related runs on its ref. They may have other triggers.
+
+Risk clusters group failed and timed-out runs by exact failure signature. One observation is isolated, two to four are repeated and five or more are high. The panel compares the last 24 hours with the preceding 24 hours. Additional signals such as unsigned images require explicit evidence. Missing metadata alone does not establish a failure. Artifacts load 100 at a time. CSV and JSON export all filtered records.
+
+### Optional operator actions
+
+Reads are the default. Keep `API_READ_ONLY=true` for a viewer installation. Enable writes only on a dedicated, authenticated deployment with TLS, required SSO, PostgreSQL history and tightly scoped provider permissions. A browser never needs a provider token. Use an existing Kubernetes Secret, outside Git, for credentials. Supply the native reader settings described below and independent write credentials. Grant the operator group only to people who may perform **every** explicitly allowed action on those projects. Administrators also have operator access. Never put tokens or sensitive inputs in policy values.
+
+| Provider | Credential in the existing Secret | Allowed operations |
+| --- | --- | --- |
+| GitLab | `GITLAB_WRITE_TOKEN` | `retry` for failed or canceled jobs, `cancel`, `retryJob`, `cancelJob`, `trigger` for a new pipeline at the current ref, `play` for a schedule |
+| GitHub Actions | `GITHUB_WRITE_TOKEN` | `rerun`, `retry` for failed jobs, `retryJob` including dependents, `cancel`, `dispatch` for explicitly configured workflow IDs |
+| Jenkins | `JENKINS_WRITE_USER` and `JENKINS_WRITE_TOKEN` | `trigger` queues a new build, `cancel` requests a stop. No script replay. |
+
+The read and write credentials must differ. Scope them to the provider, project and permissions required. The provider makes the final permission decision. Imported events, simulations and providers without a verified action adapter remain view-only. For other systems including Tekton, Argo, Azure DevOps and ML platforms, follow a supplied provider link. Atlas does not execute arbitrary webhook commands.
+
+For example, use this overlay **only after** configuring required SSO and the existing Secrets. Substitute your project IDs, validated workflow inputs, Secret names and group names. Use a GitLab numeric project ID, a GitHub owner/repository, or a Jenkins job path. Use an empty `inputs` object only for a known parameterless trigger. Options are non-secret strings.
+
+```yaml
+history:
+  existingSecret: atlas-postgres
+secret:
+  existingSecret: atlas-provider
+env:
+  - name: API_READ_ONLY
+    value: "false"
+  - name: ATLAS_OPERATOR_GROUP
+    value: delivery-operators
+  - name: ATLAS_ARTIFACT_GROUP
+    value: artifact-readers
+  - name: ATLAS_WRITE_POLICY
+    value: >-
+      [{"provider":"gitlab","project":"52","actions":["retry","cancel","trigger"],"inputs":{"stage":["qa"]}},
+       {"provider":"github","project":"team/api","actions":["rerun","retry","dispatch"],"workflows":[7],"inputs":{"stage":["qa"]}},
+       {"provider":"jenkins","project":"folder/build","actions":["trigger","cancel"],"inputs":{}}]
+```
+
+Apply the overlay last with `-f operator.yaml` alongside the platform, replica and SSO values. Helm replaces the entire `env` list, so include any other required entries. Restart the deployment after rotating Secret values. Keep a separate read-only artifact group for authorized downloads through the configured provider account. External downloads use the user's own provider session.
+
+Review the project, ref, original run and parameters in the confirmation dialog. Atlas reserves the request ID in PostgreSQL before sending a single provider request. **Action history** shows the last 50 entries with actor, timestamp, parameter hash, HTTP outcome and a run link when confirmed by ID. Preserve the `atlas_actions` table in backups. If the outcome is unknown or a provider acknowledges a queue request without an ID, check the provider before submitting again. Atlas never infers a new run ID from timing alone.
+
+For integrations, read `GET /api/actions?kind=run&id=RECORD_ID` with a URL-encoded Atlas ID. Submit JSON to `POST /api/actions` with the same kind and ID, a returned `op`, validated `inputs`, `confirm: true` and a unique UUID in `key`. Reuse that key for the same request. Legacy pipeline and schedule POST clients must send explicit confirmation and an `Idempotency-Key` UUID and select a synchronized record. Ownership transfers are disabled. To disable writes again set `API_READ_ONLY=true`, remove the write credentials and restart the pods.
 
 ### Ingestion and operations
 
@@ -118,18 +164,18 @@ account that can write to `mohankrishna999/pipeline-atlas` and
 
 Build and scan the production and debug images, then deploy the local chart to
 an isolated namespace and run the API/UI regression checks before publishing.
-Check that chart `0.0.28` selects `0.0.28` in both its default values and Artifact Hub image annotation.
+Check that chart `0.0.29` selects `0.0.29` in both its default values and Artifact Hub image annotation.
 
 ```sh
-docker build --pull -t pipeline-atlas:0.0.28 -f Dockerfile .
-docker build --pull -t pipeline-atlas:0.0.28-debug -f Dockerfile.debug .
-trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.28
-trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.28-debug
-grype --fail-on negligible pipeline-atlas:0.0.28
-grype --fail-on negligible pipeline-atlas:0.0.28-debug
+docker build --pull -t pipeline-atlas:0.0.29 -f Dockerfile .
+docker build --pull -t pipeline-atlas:0.0.29-debug -f Dockerfile.debug .
+trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.29
+trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.29-debug
+grype --fail-on negligible pipeline-atlas:0.0.29
+grype --fail-on negligible pipeline-atlas:0.0.29-debug
 helm upgrade --install pipeline-atlas-validation ./deploy/helm/pipeline-atlas \
   -n pipeline-atlas-validation --create-namespace \
-  --set image.repository=pipeline-atlas --set image.tag=0.0.28
+  --set image.repository=pipeline-atlas --set image.tag=0.0.29
 kubectl -n pipeline-atlas-validation rollout status deploy/pipeline-atlas-validation-pipeline-atlas-helm --timeout=180s
 ```
 
