@@ -196,6 +196,14 @@
               "type": "string"
             }
           }
+        },
+        "runAsUser": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "runAsGroup": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "description": "Pod-level Kubernetes security settings."
@@ -349,6 +357,9 @@
       "type": "object",
       "properties": {
         "restrictedScc": {
+          "type": "boolean"
+        },
+        "arbitraryUID": {
           "type": "boolean"
         }
       }
@@ -608,6 +619,47 @@
         }
       },
       "description": "Availability requirements for voluntary disruptions."
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "requireShared": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50000
+        }
+      }
+    },
+    "demo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "simulate": {
+          "type": "boolean"
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingressFrom": {
+          "type": "array"
+        }
+      }
     }
   }
 }

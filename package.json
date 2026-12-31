@@ -1,6 +1,6 @@
 {
   "name": "pipeline-atlas",
-  "version": "0.0.26",
+  "version": "0.0.28",
   "private": true,
   "description": "A provider-neutral CI/CD delivery intelligence workspace for every pipeline system.",
   "type": "module",
@@ -14,5 +14,8 @@
   },
   "engines": {
     "node": ">=24"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
   }
 }

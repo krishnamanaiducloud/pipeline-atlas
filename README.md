@@ -1,19 +1,82 @@
 # Pipeline Atlas
 
-## December 22, 2026 security update
+## Install Pipeline Atlas
 
-Chart `0.0.27` selects application `0.0.26`. Image and chart releases have independent patch numbers. The previous chart `0.0.22` used an older runtime. Both new image variants use Node.js 26.15.1 with Alpine musl and retain package metadata for scanning. Atlas uses no SQLite APIs. The default entrypoint disables Node's built-in SQLite module in both variants. The embedded library remains part of Node. The debug tag enables development diagnostics and keeps the same non-root, shell-less runtime.
+Pipeline Atlas collects read-only pipeline evidence. GitLab CI, GitHub Actions and Jenkins have built-in clients. Other systems can send versioned canonical events or supply a compatible HTTPS feed. Simulation is opt-in and isolated from operational metrics. The [Artifact Hub listing](https://artifacthub.io/packages/helm/pipeline-atlas-helm/pipeline-atlas-helm) indexes an OCI chart hosted on Docker Hub.
 
-Pipeline Atlas is a simple, independent delivery workspace for GitLab CI, GitHub Actions, Jenkins, and any CI/CD pipeline system. It brings pipelines, schedules, projects, branches, jobs, artifacts, and explainable delivery risk into one view.
+This checkout targets **0.0.28**. Check that the version is published before using OCI. For an unpublished candidate, use the source chart and an image you built and loaded into your cluster. Do not mix the candidate chart with an older application.
 
-The application runs in demo mode without credentials and switches to provider mode when one or more provider credentials are configured. All configured providers are aggregated into one workspace. The UI has no personal name or hard-coded user identity; it renders the release version from the server.
+### Prerequisites and quick start
 
-The GitLab adapter includes the full dashboard feature set: group and subgroup
-selection, project allow/deny lists, latest-pipeline and historical-pipeline views,
-status/project/group/branch/trigger/topic/failed-job filters, CSV export, favorites,
-pinned pipelines, GitLab links, job status and artifact downloads, scheduled
-pipelines, start/retry/cancel actions, server-side caching, read-only controls,
-custom base paths, and Prometheus metrics.
+Use Kubernetes 1.25 or later, kubectl with the intended context, Helm 3 with OCI support or Helm 4, and permission to manage namespaced workloads and Services. The default ClusterIP exposes nothing publicly. Supply a trusted Ingress, TLS and required SSO before sharing access. For a local evaluation use a dedicated namespace.
+
+```bash
+kubectl config current-context
+export NS=atlas-demo RELEASE=atlas
+export REF=oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm
+export VERSION=0.0.28
+helm show chart "$REF" --version "$VERSION"
+helm upgrade --install "$RELEASE" "$REF" --version "$VERSION" \
+  -n "$NS" --create-namespace --wait --timeout 5m \
+  --set demo.enabled=true,demo.simulate=true
+kubectl -n "$NS" port-forward service/atlas-pipeline-atlas-helm 8080:8080
+```
+
+Open http://localhost:8080 in a browser. In a second terminal check `curl -fsS http://localhost:8080/api/ready` and `curl -fsS http://localhost:8080/api/summary`. The first simulation replaces the sample view. Reset restores the samples. Everyone with access to a simulation-enabled instance can create and reset synthetic history. Keep this mode private.
+
+### Select a platform and replica profile
+
+Extract the chart in a fresh directory. The installer takes one platform, one replica mode and optional overlays. Later site flags override profile defaults. Replace the first two commands with `cd deploy/helm/pipeline-atlas` from a source checkout.
+
+```bash
+helm pull "$REF" --version "$VERSION" --untar
+cd pipeline-atlas-helm
+bash profiles/install.sh --list
+bash profiles/install.sh atlas atlas-demo --profile kind --profile single --profile demo --render
+bash profiles/install.sh atlas atlas-demo --profile kind --profile single --profile demo
+```
+
+| Selection | Behavior and required site settings |
+| --- | --- |
+| `kind`, `minikube`, `k3s` | Internal Service. Use port-forward or your own Ingress. |
+| `kubernetes`, `rancher`, `gke`, `aks`, `eks` | Portable ClusterIP. Add your controller, host and TLS values with `-f site.yaml`. No cloud resources are provisioned. |
+| `openshift` | Leaves the UID and group to admission. Add `--set route.enabled=true,route.host=atlas.apps.example.org` on a cluster with Routes. No custom SCC required by the chart. |
+| `istio` | Optional VirtualService for an existing gateway. Set hosts and gateways. Preserve `/pipeline-atlas` through the proxy and in the SSO callback. |
+| `single` | One pod. In-memory history is temporary. Add `--profile external-postgres` to persist. |
+| `multi` | Two pods with preferred node separation, a disruption budget and shared PostgreSQL. Set `--set replicaCount=3` for three pods. |
+| `demo` | Synthetic sample workspace and simulation only. Use a separate database from operational history. |
+
+Direct Helm equivalence for a single instance is `helm upgrade --install atlas . -n atlas --create-namespace -f profiles/deploy-kind.yaml -f profiles/deploy-single.yaml --wait`. Legacy overlays such as `profiles/kubernetes.yaml` and `profiles/eks.yaml` enable controller-specific ingress. Review their hosts before applying them. K9s is a cluster client.
+
+### Persistent installation and high availability
+
+Supply a dedicated external PostgreSQL database with an application role that can create tables and indexes in its own schema. Use an HA writer endpoint, backups and TLS with certificate verification. A replica count alone cannot protect the database. The chart creates no database server. Supply Secret files through your secret manager, outside Git, with no trailing newline. Never put credentials in Helm flags or values.
+
+```bash
+kubectl create namespace atlas --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n atlas create secret generic atlas-postgres --from-file=DATABASE_URL=/secure/atlas/database-url
+kubectl -n atlas create secret generic atlas-provider --from-env-file=/secure/atlas/provider.env
+bash profiles/install.sh atlas atlas --profile kubernetes --profile multi \
+  --set secret.existingSecret=atlas-provider --set history.existingSecret=atlas-postgres
+kubectl -n atlas rollout status deployment/atlas-pipeline-atlas-helm
+kubectl -n atlas get pods,services,pdb
+```
+
+The database file contains a PostgreSQL connection URI. Require verified TLS in production. The provider file contains only approved environment variables, for example `DELIVERY_INGEST_SECRET` or the read-only GitLab configuration. A single replica can use the same database. To change the Secret name override `history.existingSecret`. All pods must share the same SSO session Secret. Restart the Deployment after rotating referenced environment Secrets. Favorites and saved filters are browser-local, scoped by base path and signed-in user. Anonymous users sharing a browser profile share those preferences.
+
+The default installation has no providers and shows an empty workspace. Enable read-only provider access through `secret.existingSecret`. Keep `API_READ_ONLY=true`. To limit callers on a policy-enforcing CNI set `networkPolicy.enabled=true` and provide explicit Kubernetes peers under `networkPolicy.ingressFrom`. Allow only your gateway and monitoring callers. Configure egress separately for DNS, PostgreSQL, identity and approved provider endpoints.
+
+### Ingestion and operations
+
+* `POST /api/ingest/{provider}` requires the configured ingestion Secret in the delivery header or as a bearer credential. `POST /api/webhooks/{provider}` requires an Atlas HMAC over the Unix timestamp in seconds, a dot and the exact JSON bytes. Send `x-atlas-time` and hex `x-atlas-signature`. The tolerance is five minutes. This interface expects an Atlas envelope, not a vendor signature.
+* Use a unique run ID within each project and an explicit UTC offset for every timestamp. Reuse event IDs for retries only. History retains up to `history.limit` runs (default 5,000). Delivery keys expire after 24 hours. Rejected events retain up to 100 hashes and reasons. Correct and resend the source payload. Never forward credentials or raw logs.
+* `/api/health` covers process liveness. `/api/ready` requires the history store. Check `/api/providers/status` and `/metrics/prometheus`. Provider connection administration requires an authorized SSO group via `ATLAS_ADMIN_GROUP` or an operator-injected `x-atlas-admin` header matching `ATLAS_ADMIN_TOKEN`. Strip untrusted inbound admin headers at your proxy.
+* For production use a dedicated namespace and a private endpoint until SSO is required. The chart grants no cluster roles. Validate custom CA trust, CPU, memory and database connection capacity for your history size.
+* Before upgrading, back up the database with `pg_dump -Fc -f atlas.dump` using a protected libpq service and password file. Test `pg_restore --exit-on-error --no-owner -d atlas_restore atlas.dump` on a fresh database and compare run counts and event IDs. Keep the dump encrypted. Cluster-local memory from older versions cannot be migrated automatically. Export and replay retained provider events before cutover.
+* List revisions with `helm history atlas -n atlas`. Reapply the complete profile and site values on upgrade. Roll back with `helm rollback atlas REVISION -n atlas --wait` only after checking schema compatibility. Helm does not roll back PostgreSQL. Use the verified restore target if the schema changed. Keep backups and the old database until verification passes.
+* For image pull errors verify the version and pull Secret. For unavailable pods examine `kubectl -n atlas describe pod POD`, readiness, database permissions and DNS. For a blank dashboard check the selected demo mode and provider status. A denied webhook requires the correct signature and clock. Use a new snapshot after a paging conflict.
+
+[Add a provider](docs/adapter-guide.md) · [Chart reference](deploy/helm/pipeline-atlas/README.md)
 
 ## What is different
 
@@ -55,18 +118,18 @@ account that can write to `mohankrishna999/pipeline-atlas` and
 
 Build and scan the production and debug images, then deploy the local chart to
 an isolated namespace and run the API/UI regression checks before publishing.
-Check that chart `0.0.27` selects `0.0.26` in both its default values and Artifact Hub image annotation.
+Check that chart `0.0.28` selects `0.0.28` in both its default values and Artifact Hub image annotation.
 
 ```sh
-docker build --pull -t pipeline-atlas:0.0.26 -f Dockerfile .
-docker build --pull -t pipeline-atlas:0.0.26-debug -f Dockerfile.debug .
-trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.26
-trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.26-debug
-grype --fail-on negligible pipeline-atlas:0.0.26
-grype --fail-on negligible pipeline-atlas:0.0.26-debug
+docker build --pull -t pipeline-atlas:0.0.28 -f Dockerfile .
+docker build --pull -t pipeline-atlas:0.0.28-debug -f Dockerfile.debug .
+trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.28
+trivy image --scanners vuln --severity UNKNOWN,CRITICAL,HIGH,MEDIUM,LOW --exit-code 1 pipeline-atlas:0.0.28-debug
+grype --fail-on negligible pipeline-atlas:0.0.28
+grype --fail-on negligible pipeline-atlas:0.0.28-debug
 helm upgrade --install pipeline-atlas-validation ./deploy/helm/pipeline-atlas \
   -n pipeline-atlas-validation --create-namespace \
-  --set image.repository=pipeline-atlas --set image.tag=0.0.26
+  --set image.repository=pipeline-atlas --set image.tag=0.0.28
 kubectl -n pipeline-atlas-validation rollout status deploy/pipeline-atlas-validation-pipeline-atlas-helm --timeout=180s
 ```
 
@@ -103,28 +166,11 @@ process and a healthy provider connection are reported separately in the UI and
 
 ## Connect providers
 
-Without configuration, Pipeline Atlas uses safe demo data. To connect GitLab, provide
-the API URL and a read-capable personal/project token:
+Use a Kubernetes Secret or secure server-side environment injection for the read-only credentials. Set the source selection with `DELIVERY_PROVIDERS=gitlab,github,jenkins` or a subset. For local Node use `node --env-file=/secure/atlas/provider.env server.js`.
 
-```sh
-GITLAB_BASE_URL=https://gitlab.example.com \
-GITLAB_TOKEN=glpat-... \
-npm start
-```
-
-`GITLAB_GROUP_ID` or `GITLAB_GROUP_IDS` is optional. When omitted, Pipeline Atlas
-discovers the top-level groups visible to the token, matching the original GitLab CI
-Dashboard behavior. Use the group variables to restrict discovery.
-
-To aggregate GitHub Actions and Jenkins as well, configure them in the same process:
-
-```sh
-DELIVERY_PROVIDERS=gitlab,github,jenkins \
-GITHUB_TOKEN=ghp-... GITHUB_OWNER=acme GITHUB_REPOS=acme/api,acme/web \
-JENKINS_BASE_URL=https://jenkins.example.com \
-JENKINS_USER=delivery-reader JENKINS_TOKEN=... JENKINS_JOBS=folder/api,web \
-npm start
-```
+* GitLab takes `GITLAB_BASE_URL` and `GITLAB_TOKEN`. Restrict discovery with `GITLAB_GROUP_ID` or `GITLAB_GROUP_IDS`.
+* GitHub takes `GITHUB_TOKEN`, `GITHUB_OWNER` and optional comma-separated `GITHUB_REPOS`.
+* Jenkins takes `JENKINS_BASE_URL`, `JENKINS_USER` and `JENKINS_TOKEN`.
 
 GitHub can use `GITHUB_ORG` instead of `GITHUB_OWNER`; Jenkins discovers top-level jobs when `JENKINS_JOBS` is omitted. Tokens are used server-side only and are never returned by `/api/config` or the UI. The adapters normalize each provider's pipelines, schedules/workflows, projects, branches, jobs, artifacts, and supported actions into one workspace.
 
@@ -138,7 +184,7 @@ can publish the same event shape.
 ```sh
 curl -X POST http://localhost:8080/api/ingest/circleci \
   -H 'content-type: application/json' \
-  -H 'x-delivery-secret: change-me' \
+  --config /secure/atlas/ingest.curl \
   -d '{
     "pipeline": {
       "id": "901",
@@ -153,19 +199,19 @@ curl -X POST http://localhost:8080/api/ingest/circleci \
   }'
 ```
 
-Set `DELIVERY_INGEST_SECRET` to require the header. Events are normalized into the
+The protected curl config supplies the delivery header. Set `DELIVERY_INGEST_SECRET` on the server. Events are normalized into the
 same pipeline, project, branch, job, and artifact model as the built-in adapters.
 Use an `Idempotency-Key` header or `eventId` field for replay-safe delivery; keys
 are retained for 24 hours and duplicate deliveries are acknowledged without
 creating a second record. Send a new event ID when updating a run or its
 deployment outcomes. Include `pipeline.updatedAt` in timestamped updates so
-older events can be discarded. Each accepted update replaces the run record.
+older events can be discarded. Send full run fields on update. Job and artifact identities are merged.
 The default store is bounded and in memory. Durable event history across replicas
-requires a shared ingestion store.
+requires history.existingSecret.
 
 ### Dashboard metrics and filtering
 
-The headline cards summarize the synchronized workspace, including records on
+The headline cards on Overview and Pipelines summarize matching runs, including records on
 later pages and subject to each provider's history and collection limits. Click
 a card to see its matching records. Search, filters, and sorting apply before the
 server paginates the results. Each click on **Load 100 more** adds up to 100
@@ -205,102 +251,9 @@ docker build -t pipeline-atlas:dev .
 docker run --rm -p 8080:8080 pipeline-atlas:dev
 ```
 
-The production image uses the tested, non-root Distroless Node 24 runtime. It contains
-no shell, package manager, or npm tree; the application itself has no runtime npm
-dependencies. The Dockerfile is intentionally pinned to the exact runtime digest used
-for the release build.
-
 ## Container flavors
 
-The repository provides two explicit image contracts:
-
-- `Dockerfile` builds the production image. It uses a pinned, non-root Chainguard
-  Wolfi Node runtime with no shell or package manager.
-- `Dockerfile.debug` builds the debug image. It uses the matching Chainguard
-  `latest-dev` runtime, retains a non-root user, and provides a shell and diagnostic
-  utilities for `kubectl exec`/`oc rsh` troubleshooting.
-
-Published images:
-
-```text
-docker.io/mohankrishna999/pipeline-atlas:0.0.26
-docker.io/mohankrishna999/pipeline-atlas:0.0.26-debug
-```
-
-Both variants passed Trivy across all reported severities and Grype with
-`--fail-on negligible`, with zero findings. Syft SPDX SBOMs were generated for
-both builds in `artifacts/`.
-
-## Kubernetes YAML, Secrets, and provider configuration
-
-The Helm chart is the source of truth for Kubernetes YAML. You do not need to
-maintain a second copy of Deployment, Service, Route, Ingress, or VirtualService
-manifests. Render the exact YAML for manual review or `kubectl`/`oc` application:
-
-```sh
-helm template pipeline-atlas \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas \
-  -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
-  > pipeline-atlas-rendered.yaml
-
-kubectl apply -f pipeline-atlas-rendered.yaml
-# OpenShift can use the same rendered YAML:
-oc apply -f pipeline-atlas-rendered.yaml
-```
-
-Create the provider Secret separately and do not commit real tokens. The chart
-also includes an opt-in `templates/secret.yaml`; use it only with a private
-values file when the Secret should be managed by Helm:
-
-```yaml
-secret:
-  create: true
-  name: pipeline-atlas-providers
-  stringData:
-    GITLAB_BASE_URL: https://gitlab.example.com
-    GITLAB_TOKEN: replace-with-a-read-api-token
-    GITLAB_GROUP_ID: "12345"
-```
-
-When `secret.create` is true, the Secret is automatically loaded into the
-Deployment. For production, prefer a separately managed Secret and set
-`secret.existingSecret` instead. Never commit real tokens.
-
-Example separately managed Secret:
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: pipeline-atlas-providers
-  namespace: pipeline-atlas
-type: Opaque
-stringData:
-  GITLAB_BASE_URL: https://gitlab.example.com
-  GITLAB_TOKEN: replace-with-a-read-api-token
-  GITLAB_GROUP_ID: "12345"
-```
-
-Reference that Secret through a small private values file, for example
-`pipeline-atlas-private-values.yaml`:
-
-```yaml
-secret:
-  existingSecret: pipeline-atlas-providers
-```
-
-Install a profile and the private values together:
-
-```sh
-helm upgrade --install pipeline-atlas \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
-  -f pipeline-atlas-private-values.yaml
-```
+Both Dockerfiles package a non-root, shell-free Node 26.15.1 runtime with Alpine libraries, package metadata and the locked PostgreSQL client. The debug variant sets development mode. It contains no shell. Keep it out of production. SQLite is disabled at startup. Scan the precise image you plan to run and check its SBOM.
 
 ### GitLab CI
 
@@ -337,106 +290,12 @@ Set `DELIVERY_PROVIDERS=jenkins`, `JENKINS_BASE_URL`, `JENKINS_USER`, and
 `JENKINS_TOKEN`. Optionally set `JENKINS_JOBS=folder/api,web`; when omitted,
 top-level Jenkins jobs are discovered.
 
-### Other CI/CD systems
-
-Systems without a native adapter—such as CircleCI, Azure DevOps, Bitbucket,
-Buildkite, TeamCity, Drone, Tekton, or Argo Workflows—send normalized events to
-`POST /api/ingest/<provider>` or `/api/webhooks/<provider>`. Set
-`DELIVERY_INGEST_SECRET` and send it as `x-delivery-secret` or a Bearer token.
-Use `Idempotency-Key` or `eventId` for replay-safe delivery. These generic
-providers support ingestion and dashboard analytics; provider-specific read/write
-actions require a native adapter.
-
 ### Multiple providers
 
 Put all provider variables in the same Secret and set
 `DELIVERY_PROVIDERS=gitlab,github,jenkins`. Pipeline Atlas aggregates the
 configured workspaces into one dashboard. Keep `API_READ_ONLY=true` unless a
 write-capable token and pipeline actions are explicitly required.
-
-## Inspecting and retrieving chart values
-
-For this image-only release, inspect the chart defaults from the local source:
-
-```sh
-helm show values ./deploy/helm/pipeline-atlas
-```
-
-After a chart version is separately published, its OCI values can be inspected
-and the package downloaded with:
-
-```sh
-helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version <published-version>
-helm pull oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version <published-version> --untar --untardir ./vendor
-```
-
-Inspect values and rendered manifests from an installed release:
-
-```sh
-helm get values pipeline-atlas -n pipeline-atlas -o yaml > installed-values.yaml
-helm get values pipeline-atlas -n pipeline-atlas --all -o yaml > computed-values.yaml
-helm get manifest pipeline-atlas -n pipeline-atlas > installed-manifest.yaml
-```
-
-Keep cluster settings in profile/private override files and upgrade by layering
-them over the chart defaults:
-
-```sh
-helm upgrade pipeline-atlas \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas \
-  -f deploy/helm/pipeline-atlas/profiles/openshift.yaml \
-  -f pipeline-atlas-private-values.yaml
-```
-
-The available cluster overlays are in
-`deploy/helm/pipeline-atlas/profiles/`: `kubernetes`, `openshift`, `rancher`, `eks`,
-kind, k3s, and Istio. The Istio overlay sets `BASE_PATH=/pipeline-atlas` and
-creates the matching path-based VirtualService.
-
-## Helm chart
-
-The chart supports kind, EKS, upstream Kubernetes, and OpenShift. It defaults to a
-non-root, read-only deployment and has an opt-in OpenShift Route:
-
-```sh
-helm upgrade --install pipeline-atlas \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas \
-  --create-namespace
-```
-
-For a local checkout, use `deploy/helm/pipeline-atlas`. Choose a cluster overlay
-from `deploy/helm/pipeline-atlas/profiles`: OpenShift, Rancher, EKS, kind, k3s,
-standard Kubernetes, or Istio path routing. OpenShift uses a native Route and
-does not install a custom SCC; the pod leaves UID assignment to `restricted-v2`.
-The Istio profile sets `BASE_PATH=/pipeline-atlas` and creates a VirtualService
-with a matching dynamic prefix so static assets and API calls work below that
-path.
-
-### Simplest OpenShift deployment
-
-Copy `deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml` to a private
-values file and change only `route.host` and the `secret.stringData` values. The
-namespace is the only deployment argument you need to provide:
-
-```sh
-cp deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml pipeline-atlas-values.yaml
-# Edit route.host and secret.stringData in pipeline-atlas-values.yaml.
-
-helm upgrade --install pipeline-atlas \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f pipeline-atlas-values.yaml
-```
-
-The chart creates the Service, Deployment, ServiceAccount, provider Secret,
-PodDisruptionBudget, and OpenShift Route automatically. Do not commit the
-private values file because it contains the GitLab token.
 
 ### SSO and the dynamic greeting
 
@@ -470,88 +329,13 @@ sso:
     issuer: https://sso.example.com/realms/platform
     clientId: pipeline-atlas
 secret:
-  create: true
-  stringData:
-    SSO_OIDC_CLIENT_SECRET: replace-with-your-oidc-secret
+  existingSecret: atlas-provider
 ```
 
 After sign-in, the heading is generated from the authenticated username (or
 numeric identity), for example `Good morning, 10427`; anonymous access never
 gets a hard-coded personal greeting. Sessions are encrypted, HttpOnly cookies,
 and the server does not store provider tokens for generic OIDC sessions.
-
-### Cluster profile installations
-
-For every profile except the OpenShift shortcut, copy
-`profiles/private-values.example.yaml` to `pipeline-atlas-private-values.yaml`,
-change the relevant host and provider Secret values, then use the matching
-cluster profile. The namespace is supplied with `--namespace`.
-
-```sh
-# Standard Kubernetes / Rancher / EKS / k3s
-helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
-  -f pipeline-atlas-private-values.yaml
-
-# OpenShift native Route
-helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml
-
-# kind: keep the default ClusterIP and use port-forward
-helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f deploy/helm/pipeline-atlas/profiles/kind.yaml \
-  -f pipeline-atlas-private-values.yaml
-
-# Istio path routing at /pipeline-atlas
-helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f deploy/helm/pipeline-atlas/profiles/istio.yaml \
-  -f pipeline-atlas-private-values.yaml
-```
-
-Create the common private values file first:
-
-```sh
-cp deploy/helm/pipeline-atlas/profiles/private-values.example.yaml \
-  pipeline-atlas-private-values.yaml
-# Edit only the relevant host and secret.stringData values.
-```
-
-For standard Kubernetes, Rancher, EKS, and k3s, set the host under
-`ingress.hosts[0].host` in the private values file. For OpenShift, set
-`route.host`. For Istio, set `istio.virtualService.hosts` and its gateway.
-
-Artifact Hub catalogs Helm repositories and OCI charts; it is not the chart storage
-registry. Artifact Hub indexes new versions from the Docker Hub OCI repository
-during its repository processing cycle.
-
-### Helm add versus OCI install
-
-The chart is stored as an OCI artifact, so the normal `helm repo add` command is
-not used for Docker Hub. Authenticate to Docker Hub's registry and install the
-OCI chart directly:
-
-```sh
-helm registry login registry-1.docker.io -u mohankrishna999
-helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27
-helm upgrade --install pipeline-atlas \
-  oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace \
-  -f deploy/helm/pipeline-atlas/profiles/istio.yaml
-```
-
-`helm repo add` is appropriate only after publishing the chart to a conventional
-HTTP chart repository that contains an `index.yaml`. Artifact Hub catalogs the
-OCI chart but does not replace the OCI registry and does not change the install
-command.
 
 ### Artifact Hub repository metadata
 
@@ -571,51 +355,9 @@ oras push registry-1.docker.io/mohankrishna999/pipeline-atlas-helm:artifacthub.i
 
 Artifact Hub will read the metadata on its next repository processing cycle.
 
-The chart is also available from the registered OCI path:
+## Production boundary
 
-```sh
-helm upgrade --install pipeline-atlas \
-  oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.27 \
-  --namespace pipeline-atlas --create-namespace
-```
-
-### Non-root and OpenShift random UID
-
-The production and debug images run without root privileges. The chart sets
-`runAsNonRoot: true`, `seccompProfile.type: RuntimeDefault`,
-`allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, and drops all
-Linux capabilities. It intentionally does not set `runAsUser`, `runAsGroup`, or
-`fsGroup`; OpenShift's `restricted-v2` SCC can inject its namespace-specific
-random UID. The application image is read-only and does not require a writable
-volume, so no UID fix-up initContainer is needed.
-
-The chart does not create a custom SCC. Normally the namespace's existing
-`restricted-v2` SCC is sufficient. If a cluster administrator requires an
-explicit binding, grant the rendered ServiceAccount only the restricted SCC:
-
-```sh
-oc adm policy add-scc-to-user restricted-v2 \
-  -z pipeline-atlas-pipeline-atlas -n pipeline-atlas
-```
-
-Use `oc -n pipeline-atlas get serviceaccount` when a different Helm release name
-is used. The probes are HTTP probes, so they work with the shell-less production
-image.
-
-### Favicon
-
-The application includes a lightweight vector favicon at `public/favicon.svg` and
-links it with a relative URL. It works at the root route and behind the Istio
-`/pipeline-atlas` base path; a binary `.img` file is not required.
-
-## Enterprise deployment boundary
-
-The application is intentionally stateless and non-enterprise by default. Durable
-queues/event stores, OIDC, tenant isolation, RBAC, and append-only audit storage
-should be selected and deployed by the consuming organization.
-
-See [the architecture note](docs/architecture.md) for the design boundary and independence record.
+The PostgreSQL mode stores normalized event history, delivery hashes, synchronization checkpoints and sanitized rejection metadata. Native GitLab, GitHub and Jenkins reads still use per-process caches. Use a shared feed for durable ingestion. Replicas do not provide database failover. Configure tenant boundaries, TLS, access controls and audit log retention separately. Use the OpenShift overlay for arbitrary UID admission.
 
 ## Local release signing
 

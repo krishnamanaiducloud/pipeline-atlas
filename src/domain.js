@@ -103,7 +103,7 @@ export function calculateRisk(pipeline) {
   const reasons = [];
   let score = 0;
 
-  if (pipeline.status === "failed") {
+  if (["failed","timed_out"].includes(pipeline.status)) {
     score += 30;
     reasons.push("Pipeline is currently failing");
   }
@@ -156,17 +156,17 @@ export function evaluatePolicy(pipeline, policy = {}) {
 export function normalizePipelineStatus(value) {
   const status = String(value ?? "unknown").trim().toLowerCase();
   if (["passed", "succeeded"].includes(status)) return "success";
-  if (["failure", "error", "timed_out", "startup_failure"].includes(status)) return "failed";
+  if (["failure", "error", "startup_failure"].includes(status)) return "failed";
   if (["aborted", "cancelled"].includes(status)) return "canceled";
   return status || "unknown";
 }
 
 const activeStatuses = new Set(["running", "pending", "queued", "in_progress", "created", "preparing", "waiting", "scheduled", "waiting_for_resource", "requested"]);
-const completedStatuses = new Set(["success", "failed", "canceled", "skipped", "neutral", "unstable"]);
+const completedStatuses = new Set(["success", "failed", "canceled", "skipped", "neutral", "unstable", "timed_out"]);
 const ratio = (count, total) => total ? Math.round(count * 1000 / total) / 10 : null;
 
-function median(values) {
-  const ordered = values.filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+function median(values,zero=false) {
+  const ordered = values.filter((value) => Number.isFinite(value) && (zero?value>=0:value>0)).sort((a, b) => a - b);
   const middle = Math.floor(ordered.length / 2);
   if (!ordered.length) return null;
   return ordered.length % 2 ? ordered[middle] : (ordered[middle - 1] + ordered[middle]) / 2;
@@ -174,7 +174,7 @@ function median(values) {
 
 export const pipelineMetricFilters = new Map([
   ["success", (pipeline) => pipeline.status === "success"],
-  ["failed", (pipeline) => pipeline.status === "failed"],
+  ["failed", (pipeline) => ["failed","timed_out"].includes(pipeline.status)],
   ["running", (pipeline) => activeStatuses.has(pipeline.status)],
   ["risk", (pipeline) => pipeline.risk.level === "high"],
   ["blocked", (pipeline) => !pipeline.policy.allowed],
@@ -199,6 +199,7 @@ export function buildDashboard(pipelines, policy = {}) {
     return { ...pipeline, risk, policy: evaluatePolicy({ ...pipeline, risk }, policy) };
   });
   const matching = (metric) => enriched.filter(pipelineMetricFilters.get(metric));
+  const durations = enriched.filter(r=>completedStatuses.has(r.status)).map(r=>r.durationSec).filter(v=>v>0).sort((a,b)=>a-b);
   const completed = enriched.filter((pipeline) => completedStatuses.has(pipeline.status));
   const successful = matching("success");
   const failed = matching("failed");
@@ -209,8 +210,8 @@ export function buildDashboard(pipelines, policy = {}) {
 
   for (const pipeline of failed) {
     if (!pipeline.failureSignature) continue;
-    const cluster = clusters.get(pipeline.failureSignature) ?? { signature: pipeline.failureSignature, count: 0, projects: new Set() };
-    cluster.count += 1;
+    const cluster = clusters.get(pipeline.failureSignature) ?? { signature: pipeline.failureSignature, count: 0, projects: new Set(),runs:[] };
+    cluster.count += 1; cluster.runs.push(pipeline.id);
     cluster.projects.add(pipeline.project);
     clusters.set(pipeline.failureSignature, cluster);
   }
@@ -228,6 +229,9 @@ export function buildDashboard(pipelines, policy = {}) {
     pipelines: enriched,
     metrics: {
       total: enriched.length,
+      p95DurationSec: durations[Math.ceil(durations.length*.95)-1] ?? null,
+      medianQueueSec: median(enriched.map(r=>r.queueWaitSec),true),
+      failedProjects: new Set(failed.map(r=>JSON.stringify([r.provider,r.projectId??r.project]))).size,
       statusCounts,
       completed: completed.length,
       active: matching("running").length,

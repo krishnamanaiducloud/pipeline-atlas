@@ -1,8 +1,8 @@
-replicaCount: 2
+replicaCount: 1
 
 image:
   repository: docker.io/mohankrishna999/pipeline-atlas
-  tag: "0.0.26"
+  tag: "0.0.28"
   # Set this to the digest produced by the release build when digest pinning is required.
   digest: ""
   pullPolicy: IfNotPresent
@@ -61,6 +61,8 @@ podLabels: {}
 # Do not set a fixed UID/GID: OpenShift may inject a namespace-specific UID.
 # The image files are world-readable and the application is read-only at runtime.
 podSecurityContext:
+  runAsUser: 65532
+  runAsGroup: 65532
   runAsNonRoot: true
   seccompProfile:
     type: RuntimeDefault
@@ -112,6 +114,7 @@ istio:
 # chart. In OpenShift, omit runAsUser so the namespace UID can be injected.
 openshift:
   restrictedScc: true
+  arbitraryUID: false
 
 resources:
   requests:
@@ -132,7 +135,7 @@ livenessProbe:
 
 readinessProbe:
   httpGet:
-    path: /api/health
+    path: /api/ready
     port: http
   initialDelaySeconds: 2
   periodSeconds: 10
@@ -165,5 +168,16 @@ tolerations: []
 affinity: {}
 
 podDisruptionBudget:
-  enabled: true
+  enabled: false
   minAvailable: 1
+
+history:
+  existingSecret: ""
+  requireShared: false
+  limit: 5000
+demo:
+  enabled: false
+  simulate: false
+networkPolicy:
+  enabled: false
+  ingressFrom: []

@@ -3,8 +3,8 @@ const $ = (id) => document.getElementById(id);
 const basePath = document.querySelector('meta[name="base-path"]')?.content ?? "";
 const apiUrl = (path) => `${basePath}${path}`;
 const isPipelineView = () => ["overview", "pipelines"].includes(state.view);
-const pipelineFilters = ["search", "status", "group", "branch", "trigger", "topic", "failedJob"];
-const filterFields = { search: "search", status: "status-filter", group: "group-filter", branch: "branch-filter", trigger: "trigger-filter", topic: "topic-filter", failedJob: "failed-job-filter" };
+const pipelineFilters = ["provider","project","actor","from","to","search", "status", "group", "branch", "trigger", "topic", "failedJob"];
+const filterFields = { provider:"provider-filter",project:"project-filter",actor:"actor-filter",from:"from-filter",to:"to-filter", search: "search", status: "status-filter", group: "group-filter", branch: "branch-filter", trigger: "trigger-filter", topic: "topic-filter", failedJob: "failed-job-filter" };
 const metricLabels = { success: "successful CI runs", running: "active CI runs", failed: "failed CI runs", risk: "high-risk pipelines", blocked: "policy-blocked pipelines", deployments: "deployment runs", "change-failed": "pipelines with failed production deployments" };
 let pipelineRequest = null;
 let workspaceRequest = null;
@@ -64,10 +64,12 @@ function collectionForView(workspace, key) {
 }
 
 function pipelineIdentity(row) {
+  if(row?.id)return String(row.id);
   return `${row?.provider ?? ""}:${row?.projectId ?? ""}:${row?.pipelineId ?? row?.id ?? ""}`;
 }
 
 function jobBelongsToPipeline(job, pipeline) {
+  if (job.runKey && job.runKey!==pipeline.id) return false;
   const jobPipelineId = job?.pipelineId ?? job?.pipeline_id ?? job?.runId ?? job?.run_id ?? job?.buildNumber;
   const pipelineId = pipeline?.pipelineId ?? pipeline?.id;
   if (jobPipelineId === undefined || pipelineId === undefined || String(jobPipelineId) !== String(pipelineId)) return false;
@@ -93,17 +95,18 @@ function renderAuth() {
 }
 
 const viewDefinitions = {
-  latest: { label: "Latest pipelines", key: "latestPipelines", columns: ["provider", "project", "group", "branch", "source", "status", "risk", "startedAt"] },
-  pipelines: { label: "Pipelines", key: "pipelines", columns: ["provider", "project", "group", "branch", "source", "status", "risk", "durationSec", "startedAt"] },
-  schedules: { label: "Schedules", key: "schedules", columns: ["provider", "project", "description", "ref", "cron", "active", "nextRunAt", "lastPipelineStatus"] },
-  projects: { label: "Projects", key: "projects", columns: ["provider", "name", "namespace", "topics", "defaultBranch", "visibility", "lastActivityAt"] },
-  favorites: { label: "Favorites", key: "projects", columns: ["provider", "name", "namespace", "topics", "defaultBranch", "visibility", "lastActivityAt"] },
-  branches: { label: "Branches", key: "branches", columns: ["provider", "project", "name", "commit", "pipelineStatus", "updatedAt"] },
-  jobs: { label: "Jobs", key: "jobs", columns: ["provider", "project", "name", "stage", "status", "durationSec", "runner", "startedAt"] },
-  artifacts: { label: "Artifacts", key: "artifacts", columns: ["provider", "project", "job", "filename", "sizeBytes", "expireAt"] }
+  failures:{label:"Risk clusters",key:"clusters",columns:["signature","count","projects","guidance"]},
+  latest: { label: "Latest pipelines", key: "latestPipelines", columns: ["provider", "project", "group", "branch", "source","actor","commit","durationSec", "status", "risk", "startedAt"] },
+  pipelines: { label: "Pipelines", key: "pipelines", columns: ["provider", "project", "group", "branch", "source","actor","commit", "status", "risk", "durationSec", "startedAt"] },
+  schedules: { label: "Schedules", key: "schedules", columns: ["provider", "project", "description", "ref", "cron","timezone","lastRunAt", "active", "nextRunAt", "lastPipelineStatus"] },
+  projects: { label: "Projects", key: "projects", columns: ["provider", "name", "namespace", "topics", "defaultBranch","owner","health","successRate", "visibility", "lastActivityAt"] },
+  favorites: { label: "Favorites", key: "projects", columns: ["provider", "name", "namespace", "topics", "defaultBranch","owner","health","successRate", "visibility", "lastActivityAt"] },
+  branches: { label: "Branches", key: "branches", columns: ["provider", "project", "name", "commit", "pipelineStatus","failureStreak", "updatedAt"] },
+  jobs: { label: "Jobs", key: "jobs", columns: ["provider", "project", "name", "stage", "status", "durationSec", "runner","attempt","dependencies","failureReason", "startedAt"] },
+  artifacts: { label: "Artifacts", key: "artifacts", columns: ["provider", "project", "job", "filename", "sizeBytes","digest","pipelineId", "expireAt"] }
 };
 
-const columnLabels = { provider: "Provider", project: "Project", group: "Group", branch: "Branch", source: "Trigger", status: "Status", risk: "Risk", durationSec: "Duration", startedAt: "Updated", description: "Description", ref: "Ref", cron: "Cron", active: "Active", nextRunAt: "Next run", lastPipelineStatus: "Last pipeline", name: "Name", namespace: "Namespace", topics: "Topics", defaultBranch: "Default branch", visibility: "Visibility", commit: "Commit", pipelineStatus: "Pipeline", updatedAt: "Updated", stage: "Stage", runner: "Runner", job: "Job", filename: "File", sizeBytes: "Size", expireAt: "Expires" };
+const columnLabels = {signature:"Failure",count:"Runs",projects:"Projects",guidance:"Next check",actor:"Actor",timezone:"Time zone",lastRunAt:"Last run",owner:"Owner",health:"Latest",successRate:"Pass rate",failureStreak:"Failure streak",attempt:"Attempt",dependencies:"Depends on",failureReason:"Reason",digest:"Digest",pipelineId:"Run", provider: "Provider", project: "Project", group: "Group", branch: "Branch", source: "Trigger", status: "Status", risk: "Risk", durationSec: "Duration", startedAt: "Started", description: "Description", ref: "Ref", cron: "Cron", active: "Active", nextRunAt: "Next run", lastPipelineStatus: "Last pipeline", name: "Name", namespace: "Namespace", topics: "Topics", defaultBranch: "Default branch", visibility: "Visibility", commit: "Commit", pipelineStatus: "Pipeline", updatedAt: "Updated", stage: "Stage", runner: "Runner", job: "Job", filename: "File", sizeBytes: "Size", expireAt: "Expires" };
 
 function currentRows() {
   if (!state.workspace) return [];
@@ -120,7 +123,7 @@ function currentRows() {
     const topicMatch = !state.topic || (Array.isArray(row.topics) && row.topics.join(" ").toLowerCase().includes(state.topic.toLowerCase()));
     const failedJobMatch = !state.failedJob || (row.failedJobs ?? []).some((job) => `${job.name} ${job.status}`.toLowerCase().includes(state.failedJob.toLowerCase()));
     const favoriteMatch = state.view !== "favorites" || state.favorites.has(String(row.id));
-    return statusMatch && groupMatch && branchMatch && triggerMatch && topicMatch && failedJobMatch && favoriteMatch && (!query || text.includes(query));
+    return ["provider","project","actor"].every(k=>!state[k]||String(row[k]??(k==="project"?row.name:"")).toLowerCase().includes(state[k].toLowerCase())) && statusMatch && groupMatch && branchMatch && triggerMatch && topicMatch && failedJobMatch && favoriteMatch && (!query || text.includes(query));
   }).sort((a, b) => {
     const left = a[state.sortKey] ?? "";
     const right = b[state.sortKey] ?? "";
@@ -179,17 +182,22 @@ function renderTimeline() {
 }
 
 function renderCell(row, key) {
+  if(key==="cron" && typeof row.cron==="string"){
+    const m=/^(\d+) (\d+) [*] [*] ([*]|1-5)$/.exec(row.cron);
+    if(m)return escapeHtml((m[3]==="*"?"Daily":"Weekdays")+" at "+m[2].padStart(2,"0")+":"+m[1].padStart(2,"0")+" ("+row.cron+")");
+  }
+  if (key==="lastRunAt")return formatDate(row[key]);
   if (key === "provider") return `<span class="provider-badge ${escapeHtml(row.provider ?? "demo")}">${escapeHtml(row.providerLabel ?? row.provider ?? "Demo")}</span>`;
-  if (key === "project") return row.webUrl ? `<a class="text-link" target="_blank" rel="noreferrer" href="${escapeHtml(row.webUrl)}"><strong>${escapeHtml(row.project ?? row.name)}</strong></a>` : `<strong>${escapeHtml(row.project ?? row.name)}</strong>`;
-  if (key === "name" && row.webUrl) return `<a class="text-link" target="_blank" rel="noreferrer" href="${escapeHtml(row.webUrl)}">${escapeHtml(row[key])}</a>`;
+  if (key === "project") return safeLink(row.webUrl) ? `<a class="text-link" target="_blank" rel="noreferrer" href="${escapeHtml(row.webUrl)}"><strong>${escapeHtml(row.project ?? row.name)}</strong></a>` : `<strong>${escapeHtml(row.project ?? row.name)}</strong>`;
+  if (key === "name" && safeLink(row.webUrl)) return `<a class="text-link" target="_blank" rel="noreferrer" href="${escapeHtml(row.webUrl)}">${escapeHtml(row[key])}</a>`;
   if (key === "topics") return escapeHtml((row[key] ?? []).join(", "));
   if (key === "status" || key === "pipelineStatus" || key === "lastPipelineStatus") return statusBadge(row[key]);
   if (key === "risk") return riskBadge(row.risk);
   if (key === "durationSec") return formatDuration(row[key]);
   if (["startedAt", "updatedAt", "lastActivityAt", "nextRunAt", "expireAt"].includes(key)) return formatDate(row[key]);
-  if (key === "active") return row.active ? `<span class="status success">active</span>` : `<span class="status canceled">paused</span>`;
+  if (key === "active") return row.active==null?"Unknown":row.active ? `<span class="status success">active</span>` : `<span class="status canceled">paused</span>`;
   if (key === "sizeBytes") return formatBytes(row[key]);
-  if (key === "filename" && row.downloadUrl && row.downloadUrl !== "#") return `<a class="text-link" href="${escapeHtml(row.downloadUrl.startsWith("/") ? apiUrl(row.downloadUrl) : row.downloadUrl)}">${escapeHtml(row[key])}</a>`;
+  if (key === "filename" && safeLink(row.downloadUrl)) return `<a class="text-link" href="${escapeHtml(row.downloadUrl.startsWith("/") ? apiUrl(row.downloadUrl) : row.downloadUrl)}">${escapeHtml(row[key])}</a>`;
   return escapeHtml(row[key] ?? "-");
 }
 
@@ -197,7 +205,7 @@ function renderTable() {
   const definition = viewDefinitions[state.view] ?? viewDefinitions.pipelines;
   const rows = currentRows();
   const allRows = collectionForView(state.workspace, definition.key);
-  const totalRows = state.pagination[definition.key]?.total ?? allRows.length;
+  const totalRows = isPipelineView()?(state.pagination[definition.key]?.total ?? allRows.length):rows.length;
   $("table-title").textContent = definition.label;
   $("clear-metric").hidden = !state.metricFilter;
   const loading = isPipelineView() && Boolean(pipelineRequest || filterTimer);
@@ -207,7 +215,7 @@ function renderTable() {
   $("table-rows").innerHTML = rows.length ? rows.map((row) => {
     const writeVisible = !state.config?.hideWriteActions;
     const action = state.view === "projects" || state.view === "favorites" ? `<button class="row-action" data-action="favorite">${state.favorites.has(String(row.id)) ? "Unfavorite" : "Favorite"}</button>` : state.view === "pipelines" || state.view === "latest" ? `${writeVisible ? `<button class="row-action" data-action="retry">Retry</button><button class="row-action muted" data-action="cancel">Cancel</button>` : ""}<button class="row-action muted" data-action="pin">${state.pinned.has(String(row.pipelineId ?? row.id)) ? "Unpin" : "Pin"}</button>` : state.view === "schedules" ? (writeVisible ? `<button class="row-action" data-action="play">Run now</button>` : "") : "";
-    return `<tr data-row-id="${escapeHtml(row.id)}" class="${state.selected === row.id ? "selected" : ""}">${definition.columns.map((key) => `<td>${renderCell(row, key)}</td>`).join("")}<td class="actions">${action}${isPipelineView() || state.view === "latest" ? '<button class="row-action muted" data-action="inspect">Details</button>' : ""}</td></tr>`;
+    return `<tr data-row-id="${escapeHtml(row.id)}" class="${state.selected === row.id ? "selected" : ""}">${definition.columns.map((key) => `<td>${renderCell(row, key)}</td>`).join("")}<td class="actions">${action}${'<button class="row-action muted" data-action="inspect">Details</button>'}</td></tr>`;
   }).join("") : `<tr><td colspan="${definition.columns.length + 1}">${loading ? "Loading pipelines…" : "No records match this view."}</td></tr>`;
   $("table-count").textContent = loading && !rows.length ? "Loading…" : `Showing ${rows.length} of ${totalRows}${isPipelineView() ? " matching pipelines" : ""}`;
   const loadMore = $("load-more-pipelines");
@@ -250,6 +258,12 @@ function renderDetails() {
   const outcome = row.policy ? (row.policy.allowed ? "Passes Atlas policy" : "Blocked by Atlas policy") : "Policy decision unavailable";
   $("detail-content").innerHTML = `<div class="trace-detail"><div class="trace-score"><span>${escapeHtml(row.risk?.score ?? "—")} / 100</span><strong>${escapeHtml(row.risk?.level ?? "unrated")} risk</strong><small>${outcome}</small></div>${reasons.map((reason) => `<div class="trace-line"><span class="trace-bullet"></span><b>${escapeHtml(reason)}</b></div>`).join("")}<p class="recommendation">${escapeHtml(row.risk?.recommendation)}</p></div>`;
   $("detail-content").insertAdjacentHTML("beforeend", `<h4>Pipeline jobs <span class="detail-count">${jobs.length}</span></h4>${jobsMarkup}`);
+  const formula=document.createElement("details");
+  const summary=document.createElement("summary");summary.textContent="Scoring formula and run metadata";formula.append(summary);
+  const explanation=document.createElement("p");
+  explanation.textContent="Up to 100 points. Failure or timeout +30. Failed tests +5 each (max 25), flaky tests +5 each (max 15), critical findings +15 each, high findings +8 each (max 20), duration above 600 seconds +10, more than 25 files +5.";
+  const meta=document.createElement("pre");meta.style.whiteSpace="pre-wrap";meta.style.overflowWrap="anywhere";meta.textContent=JSON.stringify({id:row.id,workflow:row.workflow,actor:row.actor,commit:row.sha??row.commit,attempt:row.attempt,ml:row.ml,metrics:row.metrics,parameters:row.parameters,environment:row.environment,correlationId:row.correlationId},null,2);
+  formula.append(explanation,meta);$("detail-content").append(formula);
   if (deployments) $("detail-content").insertAdjacentHTML("beforeend", `<h4>Production deployments</h4>${deployments}`);
 }
 
@@ -263,11 +277,19 @@ async function loadDetailJobs(row) {
   renderDetails();
   try {
     const params = new URLSearchParams({ pipelineId: String(pipelineId), page: "1", limit: "100" });
+    if(row.provider)params.set("provider",row.provider);params.set("runKey",row.id);
     if (row.projectId !== undefined) params.set("projectId", String(row.projectId));
     const response = await fetch(apiUrl(`/api/jobs?${params}`));
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error ?? "Unable to load pipeline jobs");
-    if (state.selectedRow && pipelineIdentity(state.selectedRow) === identity) state.detailJobs = pageItems(payload);
+    const items=pageItems(payload);
+    let next=payload;
+    while(next.hasNext){
+      params.set("page",Number(next.page)+1);
+      next=await jsonRequest("/api/jobs?"+params);
+      items.push(...next.items);
+    }
+    if (state.selectedRow && pipelineIdentity(state.selectedRow) === identity) state.detailJobs = items;
   } catch (error) {
     if (state.selectedRow && pipelineIdentity(state.selectedRow) === identity) state.notice = `Pipeline jobs unavailable: ${error.message}`;
   } finally {
@@ -286,7 +308,11 @@ function renderClusters() {
 function render() {
   if (!state.workspace) return;
   renderAuth();
-  renderMetrics(state.workspace.dashboard.metrics);
+  const metrics=isPipelineView() && state.filtered ? state.filtered : state.workspace.dashboard.metrics;
+  renderMetrics(metrics);
+  $("extra-metrics").textContent=(isPipelineView()?"Matching runs":"Workspace runs")+" "+metrics.total+" · Failed projects "+(metrics.failedProjects??0)+" · Completed run p95 "+(metrics.p95DurationSec?formatDuration(metrics.p95DurationSec):"N/A")+" · Median queue "+(metrics.medianQueueSec!=null?formatDuration(metrics.medianQueueSec):"N/A");
+  $("manage").hidden=!state.config?.capabilities?.admin;
+  updateControls();
   renderRiskAlerts();
   renderDeliveryControls();
   renderTable();
@@ -294,7 +320,7 @@ function render() {
   renderClusters();
   renderTimeline();
   document.querySelectorAll(".nav-link[data-view]").forEach((item) => {
-    const active = item.dataset.view === state.view && item.hash !== "#failures";
+    const active = item.dataset.view === state.view;
     item.classList.toggle("active", active);
     if (active) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
@@ -307,13 +333,13 @@ function render() {
   const health = $("provider-health");
   if (health) {
     const errors = state.workspace.providerErrors?.length ?? 0;
-    health.innerHTML = `<span class="pulse"></span>${errors ? `Provider partial failure (${errors})` : state.workspace.providers?.length ? "Provider data synchronized" : "Demo data"}`;
+    health.innerHTML = `<span class="pulse"></span>${errors ? `Provider partial failure (${errors})` : state.config.mode==="demo"?"Synthetic demo":state.workspace.providers?.length?"Provider data":"No data sources"}`;
     health.classList.toggle("warning", Boolean(errors));
   }
   const syncState = $("sync-state");
   if (syncState) {
     const errors = state.workspace.providerErrors?.length ?? 0;
-    syncState.innerHTML = `<span class="pulse"></span>${errors ? "Partial provider sync" : state.workspace.providers?.length ? "Provider snapshot" : "Demo workspace"}`;
+    syncState.innerHTML = `<span class="pulse"></span>${errors ? "Partial provider sync" : state.config.mode==="demo"?"Synthetic demo": "Provider snapshot"}`;
     syncState.classList.toggle("warning", Boolean(errors));
   }
   $("start-pipeline").hidden = Boolean(!state.config?.capabilities?.canStartPipeline || state.config?.hideWriteActions || state.config?.readOnly);
@@ -354,7 +380,18 @@ async function refreshWorkspace(revision) {
   const [summary, providerStatus, groups, latestPipelines, projects, schedules, branches, jobs, artifacts] = resourceValues;
   const providerErrors = [...(summary.providerErrors ?? []), ...(providerStatus.providerErrors ?? [])];
   const uniqueProviderErrors = [...new Map(providerErrors.map((error) => [`${error.provider}:${error.projectId ?? ""}:${error.endpoint ?? ""}:${error.message ?? ""}`, error])).values()];
+  for(const [index,resource] of resourceValues.entries()) {
+    let page=resource;
+    while(page.hasNext) {
+      const response=await fetch(apiUrl("/api/"+resourceNames[index]+"?page="+(page.page+1)+"&limit="+page.limit));
+      if(!response.ok)throw Error("Page unavailable. Refresh to retry.");
+      page=await response.json();resource.items.push(...page.items);
+    }
+  }
+  if (revision!==browseRevision)return;
+  state.filtered=summary.firstPage.filtered;
   const workspace = {
+    clusters:summary.failureClusters.map(c=>({...c,id:c.signature,guidance:"Count of failed runs with this signature. Inspect the affected job and commit."})),
     dashboard: {
       metrics: summary.metrics,
       deploymentTimeline: summary.deploymentTimeline ?? [],
@@ -384,6 +421,7 @@ async function refreshWorkspace(revision) {
   state.selectedRow = state.workspace.dashboard.pipelines.find((item) => String(item.id) === String(state.selected)) ?? state.riskAlerts.find((item) => String(item.id) === String(state.selected)) ?? state.workspace.dashboard.pipelines[0] ?? state.riskAlerts[0] ?? null;
   state.config = config;
   state.auth = auth;
+  state.favorites=new Set(JSON.parse(window.localStorage.getItem(storageKey("favorites"))??"[]"));
   state.notice = state.workspace.providerErrors.length ? `${state.workspace.providerErrors.length} provider request${state.workspace.providerErrors.length === 1 ? "" : "s"} failed; showing available data.` : "";
   const version = state.config.version ?? state.workspace.version;
   if (version) document.querySelector(".version").textContent = `v${version} · Pipeline Atlas`;
@@ -409,7 +447,7 @@ async function loadPipelinePage({ append = false } = {}) {
     const next = append ? [...rows, ...payload.items] : payload.items;
     if (new Set(next.map(({ id }) => id)).size !== next.length) throw new Error("Pipeline pages overlap. Use Refresh to start from the latest snapshot.");
     state.workspace.dashboard.pipelines = next;
-    state.pagination.pipelines = pageInfo(payload);
+    state.pagination.pipelines = pageInfo(payload); state.filtered=payload.filtered;
     pipelineQueryDirty = false;
     if (!append) {
       state.selected = payload.items[0]?.id;
@@ -436,7 +474,7 @@ function clearPendingQuery() {
 
 function queryChanged(debounce = false) {
   if (!state.workspace) return;
-  if (!isPipelineView()) return renderTable();
+  updateControls(); if (!isPipelineView()) return renderTable();
   clearPendingQuery();
   pipelineQueryDirty = true;
   state.workspace.dashboard.pipelines = [];
@@ -463,7 +501,7 @@ async function performAction(row, action) {
   if (action === "favorite") {
     const key = String(row.id);
     state.favorites.has(key) ? state.favorites.delete(key) : state.favorites.add(key);
-    sessionStorage.setItem("pipeline-atlas-favorites", JSON.stringify([...state.favorites]));
+    window.localStorage.setItem(storageKey("favorites"), JSON.stringify([...state.favorites]));
     renderTable();
     return;
   }
@@ -482,16 +520,6 @@ async function performAction(row, action) {
   state.notice = response.ok ? "Action submitted to the provider." : result.error ?? "Action unavailable in the current mode.";
   render();
   if (response.ok) await loadWorkspace();
-}
-
-function exportCsv() {
-  const definition = viewDefinitions[state.view] ?? viewDefinitions.pipelines;
-  const lines = [definition.columns.map((key) => columnLabels[key]), ...currentRows().map((row) => definition.columns.map((key) => Array.isArray(row[key]) ? row[key].join(", ") : row[key] ?? ""))].map((line) => line.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(","));
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
-  link.download = `${state.view}.csv`;
-  link.click();
-  URL.revokeObjectURL(link.href);
 }
 
 async function startPipeline() {
@@ -522,7 +550,10 @@ document.addEventListener("click", async (event) => {
   if (view && state.workspace) {
     clearPendingQuery();
     resetFilters();
+    event.preventDefault();
     state.view = view.dataset.view;
+    window.history.replaceState(null,"",window.location.pathname+"#"+state.view);
+    if(state.view!=="overview")$("pipelines").scrollIntoView({block:"start"});
     state.metricFilter = "";
     state.sortKey = "updatedAt";
     state.sortDirection = "desc";
@@ -562,6 +593,10 @@ document.addEventListener("click", async (event) => {
     try { await performAction(item, action.dataset.action); } catch (error) { state.notice = error.message; render(); }
     return;
   }
+  if(!isPipelineView() && state.view!=="latest") {
+    $("record-title").textContent=viewDefinitions[state.view].label+" · "+(item.name??item.project??item.signature??"Details");
+    $("record-body").textContent=JSON.stringify(item,null,2);$("record").showModal();return;
+  }
   if (isPipelineView() || state.view === "latest") {
     state.selected = item.id;
     state.selectedRow = item;
@@ -598,31 +633,122 @@ $("clear-metric").addEventListener("click", () => {
   render();
   queryChanged();
 });
-$("export-csv").addEventListener("click", exportCsv);
-$("start-pipeline").addEventListener("click", () => startPipeline().catch((error) => { state.notice = error.message; render(); }));
-$ ("simulate-event").addEventListener("click", async () => {
-  const button = $("simulate-event");
-  button.disabled = true;
-  button.textContent = "Publishing…";
-  try {
-    const response = await fetch(apiUrl("/api/simulate"), { method: "POST" });
-    let result = {};
-    try { result = await response.json(); } catch { /* handled below */ }
-    if (!response.ok) throw new Error(result.error ?? "Simulation unavailable in provider mode.");
-    await loadWorkspace();
-  } catch (error) {
-    state.notice = error.message;
-    render();
-  } finally {
-    button.disabled = false;
-    button.textContent = "+ Simulate event";
-  }
-});
 
-setInterval(() => {
-  const browsing = state.metricFilter || state.pagination.pipelines?.page > 1 || pipelineQueryDirty
-    || [...pipelineParams().keys()].some((key) => pipelineFilters.includes(key))
-    || state.sortKey !== "updatedAt" || state.sortDirection !== "desc";
-  if (document.visibilityState === "visible" && !browsing && !pipelineRequest) loadWorkspace().catch(() => {});
-}, 30_000);
-loadWorkspace().catch((error) => { $("notice").textContent = error.message; });
+$("start-pipeline").addEventListener("click", () => startPipeline().catch((error) => { state.notice = error.message; render(); }));
+
+function safeLink(value) {
+  if (typeof value!=="string")return false;
+  if(value.startsWith("/api/artifacts/")&&!value.includes("\\"))return true;
+  try {const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password;} catch{return false;}
+}
+const storageKey = key=>JSON.stringify([basePath,state.auth?.principal?.provider,state.auth?.principal?.user,key]);
+const saved=()=>JSON.parse(window.localStorage.getItem(storageKey("views"))??"[]");
+function updateControls() {
+  const params=pipelineParams();
+  params.delete("limit");params.delete("page");
+  window.history.replaceState(null,"",window.location.pathname+"?"+params+"#"+state.view);
+  $("chips").innerHTML=pipelineFilters.filter(k=>state[k]&&state[k]!=="all").map(k=>'<button class="ghost-button" data-remove="'+k+'">'+k+' · '+escapeHtml(state[k])+' ×</button>').join("");
+  const views=saved();
+  $("saved").innerHTML='<option value="">Open saved view…</option>'+views.map((v,i)=>'<option value="'+i+'">'+escapeHtml(v.name)+'</option>').join("");
+  $("remove-view").disabled=!views.some(v=>v.href===window.location.href);
+}
+$("chips").onclick=e=>{const k=e.target.dataset.remove;if(k){state[k]=k==="status"?"all":"";$(filterFields[k]).value=state[k];queryChanged();}};
+$("save-view").onclick=()=>{
+  const views=saved().filter(v=>v.href!==window.location.href);
+  views.push({href:window.location.href,name:state.view+" · "+(pipelineFilters.map(k=>state[k]).filter(v=>v&&v!=="all").join(" / ")||state.metricFilter||"All runs")});
+  window.localStorage.setItem(storageKey("views"),JSON.stringify(views));updateControls();
+};
+$("remove-view").onclick=()=>{window.localStorage.setItem(storageKey("views"),JSON.stringify(saved().filter(v=>v.href!==window.location.href)));updateControls();};
+$("saved").onchange=e=>{const v=saved()[e.target.value];if(v && new URL(v.href).origin===window.location.origin){window.history.replaceState(null,'',v.href);window.location.reload();}};
+function restoreView(){
+  const url=new URL(window.location.href);
+  const view=url.hash.slice(1);state.view=Object.hasOwn(viewDefinitions,view)?view:"overview";
+  resetFilters();
+  for(const k of pipelineFilters)if(url.searchParams.has(k))$(filterFields[k]).value=state[k]=url.searchParams.get(k);
+  state.sortKey=url.searchParams.get("sort")||"updatedAt";state.sortDirection=url.searchParams.get("direction")==="asc"?"asc":"desc";
+  state.metricFilter=url.searchParams.get("metric")||"";
+}
+function showError(error){state.notice=error.message+" · Refresh to retry."; $("notice").textContent=state.notice;$("freshness").textContent="Refresh failed. Results may be stale.";}
+async function exportRows(format){
+  if(pipelineQueryDirty||pipelineRequest||workspaceRequest)throw Error("Wait for the current filter");
+  const view=state.view;
+  let rows=currentRows();
+  if(isPipelineView()){
+    const params=pipelineParams(); params.set("snapshot",state.pipelineSnapshot);
+    rows=[];let page=1;
+    for(;;){
+      params.set("page",page++);
+      const r=await fetch(apiUrl("/api/pipelines?"+params));
+      if(!r.ok)throw Error("Snapshot expired");
+      const result=await r.json();rows.push(...result.items);
+      if(!result.hasNext){if(rows.length!==result.total)throw Error("Record count changed");break;}
+    }
+  }
+  const cols=(viewDefinitions[view]??viewDefinitions.pipelines).columns;
+  const quote=v=>{
+    const value=typeof v==="object"?JSON.stringify(v):String(v??"");
+    return '"'+(/^[\s]*[=+\-@]/.test(value)?"'":"")+value.replaceAll('"','""')+'"';
+  };
+  const data=format==="json"?JSON.stringify(rows):[cols.map(k=>columnLabels[k]),...rows.map(r=>cols.map(k=>r[k]))].map(line=>line.map(quote).join(",")).join("\r\n");
+  const link=document.createElement("a");link.href=URL.createObjectURL(new Blob([data],{type:format==="json"?"application/json":"text/csv"}));
+  link.download=view+"."+format;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+for(const format of ["csv","json"])$("export-"+format).onclick=()=>exportRows(format).catch(showError);
+let paused=false;
+$("pause").onclick=()=>{paused=!paused;$("pause").textContent=paused?"Resume refresh":"Pause refresh";if(!paused)loadWorkspace().catch(showError);};
+function theme(dark){document.documentElement.dataset.theme=dark?"dark":"light";$("theme").textContent=dark?"Light theme":"Dark theme";window.localStorage.setItem("atlas-theme",dark?"dark":"light");}
+theme(window.localStorage.getItem("atlas-theme")==="dark");
+$("theme").onclick=()=>theme(document.documentElement.dataset.theme!=="dark");
+for(const el of document.querySelectorAll("[data-close]"))el.onclick=()=>el.closest("dialog").close();
+async function jsonRequest(path,body) {
+  const r=await fetch(apiUrl(path),body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{});
+  const result=await r.json();
+  if(!r.ok)throw Error(result.error??"Unable to complete request");
+  return result;
+}
+$("simulate-event").onclick=()=>$("simulation").showModal();
+async function simulate(body){
+  try{await jsonRequest("/api/simulate",body);$("simulation").close();resetFilters();state.metricFilter="";state.view="pipelines";await loadWorkspace();}
+  catch(e){$("simulation").querySelector('[role=status]').textContent=e.message;}
+}
+$("sim-form").onsubmit=e=>{
+  e.preventDefault();const {provider,job,artifact,model,...pipeline}=Object.fromEntries(new FormData(e.target));
+  simulate({provider,pipeline:{...pipeline,updatedAt:new Date().toISOString(),ml:{model},failureSignature:pipeline.status==="failed"?job:null},jobs:job?[{name:job,status:pipeline.status}]:[],artifacts:artifact?[{name:artifact}]:[]});
+};
+$("reset-demo").onclick=()=>{if(window.confirm("Remove all simulation events from this demo?"))simulate({reset:true});};
+async function manage(body){
+  const status=$("providers").querySelector("[role=status]");
+  try {
+    if(body){
+      const result=await jsonRequest("/api/admin/providers",body);
+      status.textContent=result.error||"Completed · "+body.action;
+    }
+    const data=await jsonRequest("/api/admin/providers");
+    $("references").innerHTML=data.references.map(r=>"<option>"+escapeHtml(r)+"</option>").join("");
+    $("connection").querySelector("button").disabled=!data.references.length;
+    $("connections").replaceChildren();
+    if(!data.references.length)$("connections").textContent="No operator bindings configured. Configure ATLAS_BINDINGS first.";
+    for(const r of data.sources){
+      const div=document.createElement("div");
+      div.textContent=[r.id,r.reference,r.enabled?"Enabled":"Disabled",r.lastSync||"No sync yet",r.error||"",String(r.events??0)+" events",r.checkpoint?"Cursor saved":""].join(" · ");
+      for(const action of ["edit","test","sync","backfill","disable"]){
+        const b=document.createElement("button");b.className="ghost-button";b.textContent=action;b.disabled=!r.enabled&&action!=="edit";
+        b.onclick=()=>{if(action==="edit"){for(const k of ["id","reference","interval"])$("connection").elements.namedItem(k).value=r[k];}else manage({id:r.id,action});};div.append(b);
+      }
+      $("connections").append(div);
+    }
+    $("rejected").textContent=data.rejected.map(r=>[r.at,r.provider,r.id.slice(0,12),r.reason].join(" · ")).join("\n")||"No rejected events";
+  }catch(e){status.textContent=e.message;}
+}
+$("manage").onclick=()=>{$("providers").showModal();manage();};
+$("connection").onsubmit=e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));manage({...body,interval:Number(body.interval),action:"save"});};
+setInterval(()=>{
+  if(paused||document.visibilityState!=="visible"||pipelineRequest||pipelineQueryDirty||state.pagination.pipelines?.page>1)return;
+  loadWorkspace().catch(showError);
+},30000);
+setInterval(()=>{
+  const age=(Date.now()-Date.parse(state.workspace?.dashboard.generatedAt))/1000;
+  $("freshness").textContent=paused?"Refresh paused":age>90?"Snapshot is "+Math.floor(age)+" seconds old · Refresh to update.":"";
+},1000);
+restoreView();
+loadWorkspace().catch(showError);

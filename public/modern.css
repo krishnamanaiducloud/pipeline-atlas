@@ -182,3 +182,29 @@ tbody tr:hover, tbody tr.selected { background: var(--indigo-wash); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
 }
+
+:root[data-theme=dark] {color-scheme:dark;--paper:#182439;--ink:#f4f7ff;--muted:#bfcee5;--canvas:#0c1424;--line:#40536c;--indigo:#b4c5ff;--indigo-wash:#293759;--green:#8ce7be;--red:#ffb8bd;--amber:#fbd08d}
+.extra, .hero-actions, .toolbar-actions {display:flex; flex-wrap:wrap; gap:.5rem; align-items:center}
+.extra {margin:.7rem 0;color:var(--muted);font-size:.91rem}
+.extra:empty {display:none}
+dialog {background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:14px;max-width:min(42rem,94vw);max-height:88vh;overflow:auto;padding:1.5rem}
+dialog::backdrop {background:#07182dbb}
+dialog label {display:grid;gap:.2rem;margin-bottom:.55rem}
+dialog input,dialog select,.extra select {border:1px solid var(--line);color:var(--ink);background:var(--paper);padding:.5rem;border-radius:8px;min-width:0;max-width:100%}
+dialog pre {white-space:pre-wrap;overflow-wrap:anywhere}
+dialog button {margin:.35rem .4rem .35rem 0}
+#freshness {color:var(--amber);font-weight:600}
+:focus-visible {outline:3px solid #0b99e5;outline-offset:2px}
+[data-theme=dark] :is(.panel,.metric-card,.ghost-button,th,td,.sort-button,.row-action,.status-tab,.filters input,.filters select,.search,.cluster,.timeline-item,.detail-job,.group-tabs button,.table-footer,.risk-strip,.sync-pill,.control-card,.trace-line) {background:var(--paper);color:var(--ink)}
+[data-theme=dark] :is(.primary-button,.status-tab.active) {background:#4c42d1;color:white}
+[data-theme=dark] :is(.status,.risk,.provider-badge) {background:#263b58;color:#e2ecff}
+.sidebar {overflow:auto}
+@media (max-width:760px){.hero-row,.panel-heading{flex-wrap:wrap}.extra select{width:100%}.toolbar-actions,.hero-actions{min-width:0;max-width:100%}.filters{display:flex;flex-wrap:wrap}.filters>*{min-width:0;max-width:100%}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+
+[data-theme=dark] :is(.trace-score,.recommendation,.risk-clear,.risk-alert-card,.risk-alert-card small,.cluster-icon,.notice,.control-row,.status-tab.active,.sync-pill.warning) {background:#263956;color:#f1f6ff}
+[data-theme=dark] .metric-card:hover {background:#22334c}
+[data-theme=dark] .risk-alert-score {color:#fff}
+[data-theme=dark] .status-tab.active {outline:2px solid #a2b9ee}
+[data-theme=dark] .trace-score {color:#dde8ff}
+#record-body,#rejected {overflow-wrap:anywhere;white-space:pre-wrap}

@@ -1,6 +1,6 @@
 import { pipelineMetricFilters } from "./domain.js";
 
-const sortKeys = new Set(["provider", "project", "group", "branch", "source", "status", "risk", "durationSec", "startedAt", "updatedAt"]);
+const sortKeys = new Set(["provider", "actor", "commit", "project", "group", "branch", "source", "status", "risk", "durationSec", "startedAt", "updatedAt"]);
 const includes = (value, query) => String(value ?? "").toLowerCase().includes(query);
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 const sortValue = (row, key) => {
@@ -26,6 +26,9 @@ export function queryPipelines(pipelines, params) {
   const direction = params.get("direction") === "asc" ? 1 : -1;
 
   return pipelines.filter((row) =>
+    ["provider","actor","project"].every(k=>!value(k)||includes(row[k],value(k))) &&
+    (!value("from")||row.startedAt?.slice(0,10)>=value("from")) &&
+    (!value("to")||row.startedAt?.slice(0,10)<=value("to")) &&
     (!metricMatches || metricMatches(row)) &&
     (!status || status === "all" || row.status === status) &&
     (!group || includes(row.group ?? row.namespace, group)) &&

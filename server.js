@@ -1,12 +1,14 @@
 import http from "node:http";
-import { createHash } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import packageJson from "./package.json" with { type: "json" };
 import { buildDemoWorkspace, buildDashboard, createSimulatedPipeline, demoPipelines } from "./src/domain.js";
 import { createConfiguredProviders, mergeWorkspaces } from "./src/providers.js";
-import { normalizeCanonicalEvent, validateCanonicalEvent } from "./src/ingest.js";
+import { History, hash } from "./src/history.js";
+import { Synchronizer } from "./src/sync.js";
+import { adapter, adapters, same } from "./src/adapters.js";
 import { queryPipelines } from "./src/pipeline-query.js";
 import { AuthManager } from "./src/auth.js";
 
@@ -27,9 +29,27 @@ const ownershipMap = (() => { try { return JSON.parse(process.env.DELIVERY_OWNER
 let workspaceCache = null;
 let workspaceRefresh = null;
 let pipelines = [...demoPipelines];
-let sequence = 1900;
-let ingestedWorkspaces = [];
-const ingestionKeys = new Map();
+const history = new History();
+try { await history.init(); } catch { console.error("History unavailable. Check database access and schema."); process.exit(1); }
+const sync = new Synchronizer(history,JSON.parse(process.env.ATLAS_BINDINGS ?? "{}"));
+setInterval(()=>sync.tick().catch(()=>log("warn","sync_unavailable")),15000).unref();
+let rev, ingestedWorkspaces = [], reading;
+const demo = !remoteEnabled && (process.env.ATLAS_DEMO ?? (process.env.DELIVERY_INGEST_SECRET || history.pool ? "false":"true"))==="true";
+const canSimulate = demo && process.env.ATLAS_SIMULATE==="true";
+const admin = req => same(process.env.ATLAS_ADMIN_TOKEN,req.headers["x-atlas-admin"]) || Boolean(process.env.ATLAS_ADMIN_GROUP && req.auth?.groups?.includes(process.env.ATLAS_ADMIN_GROUP));
+const stats={requests:0,ms:0,failures:0};
+async function refreshHistory(){
+  if(!reading)reading=loadHistory().finally(()=>{reading=null;});
+  return reading;
+}
+async function loadHistory() {
+  const next = await history.rev();
+  if (rev!==next) {
+    const entries=await history.list();
+    ingestedWorkspaces=entries.filter(w=>Boolean(w.dashboard.pipelines[0].simulated)===demo);
+    rev=next; workspaceCache=null;
+  }
+}
 const pipelineSnapshots = new Map();
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 const auth = new AuthManager({ routeBasePath, log });
@@ -52,19 +72,15 @@ function log(level, event, fields = {}) {
   write(JSON.stringify(entry));
 }
 
-function readBody(request) {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    request.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 1_000_000) reject(new Error("Request body too large"));
-    });
-    request.on("end", () => {
-      if (!body) return resolve({});
-      try { resolve(JSON.parse(body)); } catch { reject(new Error("Invalid JSON body")); }
-    });
-    request.on("error", reject);
-  });
+async function readBody(request) {
+  const chunks=[]; let size=0;
+  for await (const chunk of request) {
+    size+=chunk.length;
+    if(size>1000000) throw Object.assign(Error("Too large"),{status:413});
+    chunks.push(chunk);
+  }
+  request.raw=Buffer.concat(chunks);
+  return JSON.parse(request.raw.toString() || "{}");
 }
 
 function pageOf(items, url, defaultLimit = 100) {
@@ -88,7 +104,7 @@ function rememberPipelineSnapshot(workspace) {
 
 function pipelinePage(rows, url, snapshot) {
   const matches = queryPipelines(rows, url.searchParams);
-  return matches && { ...pageOf(matches, url), snapshot };
+  return matches && { ...pageOf(matches, url), snapshot, filtered: buildDashboard(matches,promotionPolicy).metrics };
 }
 
 function applyGovernance(workspace) {
@@ -122,17 +138,18 @@ function deliverySummary(workspace) {
 
 function startWorkspaceRefresh() {
   if (workspaceRefresh) return workspaceRefresh;
+  const currentRev=rev;
   const refresh = (async () => {
         log("info", "workspace_refresh_start", { providers: providers.map((provider) => provider.provider), cacheTtlSeconds });
         const results = await Promise.allSettled(providers.map((provider) => provider.loadWorkspace()));
         const workspaces = results.filter((result) => result.status === "fulfilled").map((result) => result.value);
-        if (!workspaces.length && !ingestedWorkspaces.length) throw new Error(results.map((result) => result.reason?.message ?? "provider failed").join("; "));
+        if (remoteEnabled && !workspaces.length && !ingestedWorkspaces.length) throw new Error(results.map((result) => "provider failed").join("; "));
         const value = applyGovernance(mergeWorkspaces([...workspaces, ...ingestedWorkspaces], providers, ingestedWorkspaces.map((workspace) => workspace.dashboard?.pipelines?.[0]?.provider).filter(Boolean)));
         value.providerErrors = [
           ...value.providerErrors,
-          ...results.map((result, index) => result.status === "rejected" ? { provider: providers[index].provider, classification: result.reason?.classification ?? "provider_error", status: result.reason?.status ?? null, error: result.reason?.message ?? "provider failed" } : null).filter(Boolean)
+          ...results.map((result, index) => result.status === "rejected" ? { provider: providers[index].provider, classification: result.reason?.classification ?? "provider_error", status: result.reason?.status ?? null, error: "provider failed" } : null).filter(Boolean)
         ];
-        workspaceCache = { value, expiresAt: Date.now() + Math.max(5, cacheTtlSeconds) * 1000 };
+        if(currentRev===rev) workspaceCache = { value, expiresAt: Date.now() + Math.max(5, cacheTtlSeconds) * 1000 };
         log("info", "workspace_refresh_complete", { pipelines: value.dashboard.pipelines.length, projects: value.projects.length, providerErrors: value.providerErrors.length });
         return value;
   })();
@@ -141,10 +158,15 @@ function startWorkspaceRefresh() {
 }
 
 async function getWorkspace() {
-  if (remoteEnabled || ingestedWorkspaces.length) {
+  await refreshHistory();
+  if (!demo || ingestedWorkspaces.length) {
     if (workspaceCache && workspaceCache.expiresAt > Date.now()) return workspaceCache.value;
+    if (workspaceRefresh && !workspaceCache) {
+      const value=await workspaceRefresh;
+      return workspaceCache?.value ?? startWorkspaceRefresh();
+    }
     if (workspaceCache) {
-      startWorkspaceRefresh().catch((error) => log("error", "workspace_background_refresh_failed", { message: error.message }));
+      startWorkspaceRefresh().catch((error) => log("error", "workspace_background_refresh_failed", { message: "Refresh failed" }));
       return workspaceCache.value;
     }
     return startWorkspaceRefresh();
@@ -155,7 +177,7 @@ async function getWorkspace() {
 async function serveStatic(response, pathname) {
   const requested = pathname === "/" ? "/index.html" : pathname;
   const filePath = path.resolve(publicRoot, `.${requested}`);
-  if (!filePath.startsWith(publicRoot)) return writeJson(response, 403, { error: "Forbidden" });
+  if (!filePath.startsWith(publicRoot+path.sep)) return writeJson(response, 403, { error: "Forbidden" });
   try {
     let content = await fs.readFile(filePath);
     if (path.extname(filePath) === ".html") content = Buffer.from(content.toString().replaceAll("__BASE_PATH__", routeBasePath));
@@ -167,14 +189,37 @@ async function serveStatic(response, pathname) {
 }
 
 async function handleApi(request, response, url) {
-  if (request.method === "GET" && (url.pathname === "/api/health" || url.pathname === "/health")) return writeJson(response, 200, { status: "ok", service: "pipeline-atlas", version, mode: remoteEnabled || ingestedWorkspaces.length ? "providers" : "demo", providers: [...new Set([...providers.map((provider) => provider.provider), ...ingestedWorkspaces.map((workspace) => workspace.dashboard?.pipelines?.[0]?.provider).filter(Boolean)])], auth: auth.describe() });
+  if(url.pathname==="/api/ready") {
+    try {await history.rev();return writeJson(response,200,{status:"ready"});}
+    catch{return writeJson(response,503,{error:"History unavailable"});}
+  }
+  if(url.pathname==="/api/admin/providers") {
+    if(!admin(request))return writeJson(response,403,{error:"Administrator required"});
+    if(request.method==="GET") return writeJson(response,200,await sync.list());
+    if(request.method!=="POST" || !request.headers["content-type"]?.startsWith("application/json"))return writeJson(response,400,{error:"JSON required"});
+    const body=await readBody(request);
+    const result=await sync.run(body.id,body.action,body);
+    log("info","provider_admin",{actor:hash(request.auth?.user??"operator"),action:body.action,provider:body.id,requestId:response.getHeader("x-request-id")});
+    return writeJson(response,result?200:409,result??{error:"Disabled or busy"});
+  }
+  if(request.method==="GET" && url.pathname==="/api/config")await refreshHistory();
+  if (request.method === "GET" && (url.pathname === "/api/health" || url.pathname === "/health")) return writeJson(response, 200, { status: "ok", service: "pipeline-atlas", version, mode: demo ? "demo" : "providers", providers: [...new Set([...providers.map((provider) => provider.provider), ...ingestedWorkspaces.map((workspace) => workspace.dashboard?.pipelines?.[0]?.provider).filter(Boolean)])], auth: auth.describe() });
   if (request.method === "GET" && url.pathname === "/api/config") {
-    return writeJson(response, 200, { version, mode: remoteEnabled || ingestedWorkspaces.length ? "providers" : "demo", basePath: routeBasePath || "/", providers: [...new Set([...providers.map((provider) => provider.provider), ...ingestedWorkspaces.map((workspace) => workspace.dashboard?.pipelines?.[0]?.provider).filter(Boolean)])], cacheTtlSeconds, pipelineHistoryDays: Number(process.env.PIPELINE_HISTORY_DAYS ?? process.env.GITLAB_PIPELINE_HISTORY_DAYS ?? 5), readOnly: apiReadOnly, hideWriteActions: hideWriteActions || apiReadOnly, auth: auth.describe(), capabilities: { canSimulate: !remoteEnabled, canStartPipeline: !apiReadOnly, canMutatePipelines: !apiReadOnly, canMutateSchedules: !apiReadOnly }, policy: { maxRisk: Number(promotionPolicy.maxRisk ?? 70), blockCritical: promotionPolicy.blockCritical !== false, maxFailedTests: Number(promotionPolicy.maxFailedTests ?? 0) }, features: ["groups", "latest-pipelines", "pipelines", "schedules", "projects", "branches", "jobs", "artifacts", "sorting", "filtering", "topic-filters", "failed-job-filters", "csv-export", "favorites", "pinned-pipelines", "pipeline-actions", "schedule-actions", "start-pipeline", "artifact-downloads", "prometheus-metrics", "dora-metrics", "deployment-timeline", "security-evidence", "policy-gates", "multi-provider-aggregation", "universal-canonical-ingestion", "sso", "oidc", "openshift-oauth", "encrypted-http-only-session"] });
+    return writeJson(response, 200, { version, mode: demo ? "demo" : "providers", basePath: routeBasePath || "/", providers: [...new Set([...providers.map((provider) => provider.provider), ...ingestedWorkspaces.map((workspace) => workspace.dashboard?.pipelines?.[0]?.provider).filter(Boolean)])], cacheTtlSeconds, pipelineHistoryDays: Number(process.env.PIPELINE_HISTORY_DAYS ?? process.env.GITLAB_PIPELINE_HISTORY_DAYS ?? 5), readOnly: apiReadOnly, hideWriteActions: hideWriteActions || apiReadOnly || !admin(request), auth: auth.describe(), capabilities: { canSimulate, admin:admin(request), adapters, canStartPipeline: !apiReadOnly && admin(request), canMutatePipelines: !apiReadOnly && admin(request), canMutateSchedules: !apiReadOnly && admin(request) }, policy: { maxRisk: Number(promotionPolicy.maxRisk ?? 70), blockCritical: promotionPolicy.blockCritical !== false, maxFailedTests: Number(promotionPolicy.maxFailedTests ?? 0) }, features: ["groups", "latest-pipelines", "pipelines", "schedules", "projects", "branches", "jobs", "artifacts", "sorting", "filtering", "topic-filters", "failed-job-filters", "csv-export", "favorites", "pinned-pipelines", "pipeline-actions", "schedule-actions", "start-pipeline", "artifact-downloads", "prometheus-metrics", "dora-metrics", "deployment-timeline", "security-evidence", "policy-gates", "multi-provider-aggregation", "universal-canonical-ingestion", "sso", "oidc", "openshift-oauth", "encrypted-http-only-session"] });
   }
   if (request.method === "GET" && url.pathname === "/metrics/prometheus") {
     const workspace = await getWorkspace();
     const metrics = workspace.dashboard.metrics;
+    const sources=await sync.list();
     return writeText(response, 200, [
+      "pipeline_atlas_api_requests_total "+stats.requests,
+      "pipeline_atlas_api_duration_ms_sum "+stats.ms,
+      "pipeline_atlas_database_up 1",
+      "pipeline_atlas_webhook_failures_total "+stats.failures,
+      "pipeline_atlas_quarantine_depth "+sources.rejected.length,
+      "pipeline_atlas_sync_errors "+sources.sources.filter(r=>r.error).length,
+      "pipeline_atlas_sync_due "+sources.sources.filter(r=>r.enabled && r.next<=Date.now()).length,
+      "pipeline_atlas_ingestion_lag_seconds "+Math.max(0,...sources.sources.filter(r=>r.enabled && r.lastSync).map(r=>(Date.now()-Date.parse(r.lastSync))/1000)),
       "# HELP pipeline_atlas_pipelines_total Number of pipelines in the current workspace.",
       "# TYPE pipeline_atlas_pipelines_total gauge",
       `pipeline_atlas_pipelines_total ${workspace.dashboard.pipelines.length}`,
@@ -192,30 +237,28 @@ async function handleApi(request, response, url) {
   }
   const ingestMatch = url.pathname.match(/^\/api\/(?:ingest|webhooks)\/([^/]+)$/);
   if (request.method === "POST" && ingestMatch) {
-    const configuredSecret = process.env.DELIVERY_INGEST_SECRET;
-    const suppliedSecret = request.headers["x-delivery-secret"] ?? String(request.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    if (configuredSecret && suppliedSecret !== configuredSecret) return writeJson(response, 401, { error: "Invalid ingestion secret" });
-    const body = await readBody(request);
-    const validationError = validateCanonicalEvent(body);
-    if (validationError) return writeJson(response, 400, { error: validationError });
-    const workspace = normalizeCanonicalEvent(ingestMatch[1], body);
-    const pipelineKey = workspace.dashboard.pipelines[0].id;
-    const idempotencyKey = String(request.headers["idempotency-key"] ?? body.eventId ?? body.idempotencyKey ?? digest(body));
-    const now = Date.now();
-    for (const [key, timestamp] of ingestionKeys) if (now - timestamp > 86_400_000) ingestionKeys.delete(key);
-    if (ingestionKeys.has(`${ingestMatch[1]}:${idempotencyKey}`)) return writeJson(response, 200, { accepted: false, duplicate: true, provider: workspace.dashboard.pipelines[0].provider, pipelineId: pipelineKey });
-    ingestionKeys.set(`${ingestMatch[1]}:${idempotencyKey}`, now);
-    const current = ingestedWorkspaces.find((item) => item.dashboard.pipelines[0].id === pipelineKey)?.dashboard.pipelines[0];
-    if (Date.parse(current?.updatedAt) > Date.parse(workspace.dashboard.pipelines[0].updatedAt)) {
-      return writeJson(response, 200, { accepted: false, stale: true, provider: current.provider, pipelineId: pipelineKey });
+    const id=ingestMatch[1];
+    const secret=process.env.DELIVERY_INGEST_SECRET;
+    if (!secret || demo || !/^[a-z0-9._-]{1,64}$/.test(id)) return writeJson(response,403,{error:"Ingestion disabled or invalid provider"});
+    const webhook=url.pathname.includes("/webhooks/");
+    const plugin=adapter(id);
+    const body=await readBody(request);
+    if (!(webhook ? plugin.verify(secret,request.headers["x-atlas-time"],request.raw,request.headers["x-atlas-signature"]) : same(secret,request.headers["x-delivery-secret"] ?? String(request.headers.authorization??"").replace(/^Bearer\s+/i,"")))) {
+      stats.failures++;return writeJson(response,401,{error:"Invalid ingestion credentials"});
     }
-    ingestedWorkspaces = [workspace, ...ingestedWorkspaces.filter((item) => item.dashboard?.pipelines?.[0]?.id !== pipelineKey)].slice(0, 500);
-    workspaceCache = null;
-    return writeJson(response, 202, { accepted: true, duplicate: false, provider: workspace.dashboard.pipelines[0].provider, pipelineId: pipelineKey });
+    let workspace;
+    try {workspace=plugin.normalize(body);} catch {
+      stats.failures++;await sync.reject(id,body);
+      return writeJson(response,400,{error:"Invalid event. Check the schema and timestamps."});
+    }
+    const outcome=await history.accept(workspace,webhook?hash(body):request.headers["idempotency-key"]??body.eventId??body.idempotencyKey??hash(body));
+    return writeJson(response,outcome==="accepted"?202:200,{accepted:outcome==="accepted",duplicate:outcome==="duplicate",stale:outcome==="stale",provider:id,pipelineId:workspace.dashboard.pipelines[0].id});
   }
   if (request.method === "GET" && url.pathname.match(/^\/api\/artifacts\/[^/]+\/download$/)) {
     const provider = providerMap.get(url.searchParams.get("provider") ?? "gitlab");
     if (!provider || typeof provider.downloadArtifact !== "function") return writeJson(response, 409, { error: "This provider does not support artifact downloads" });
+    const allowed=(await getWorkspace()).artifacts.some(a=>a.downloadUrl === url.pathname+url.search);
+    if(!allowed)return writeJson(response,403,{error:"Artifact outside provider inventory"});
     const item = { provider: provider.provider, projectId: url.searchParams.get("projectId"), jobId: url.searchParams.get("jobId"), artifactId: url.searchParams.get("artifactId"), buildNumber: url.searchParams.get("buildNumber"), artifactPath: url.searchParams.get("artifactPath") };
     if (!item.projectId || (!item.jobId && !item.artifactId)) return writeJson(response, 400, { error: "projectId and artifact identifier are required" });
     try {
@@ -223,12 +266,12 @@ async function handleApi(request, response, url) {
       response.writeHead(200, { "content-type": artifact.contentType, "content-disposition": "attachment; filename=gitlab-artifact.zip", "cache-control": "no-store" });
       return response.end(artifact.bytes);
     } catch (error) {
-      return writeJson(response, 502, { error: error.message });
+      return writeJson(response, 502, { error: "Provider request failed" });
     }
   }
   if (request.method === "GET" && ["/api/workspace", "/api/dashboard", "/api/summary", "/api/providers/status", "/api/failure-clusters", "/api/groups", "/api/latest-pipelines", "/api/pipelines", "/api/projects", "/api/schedules", "/api/branches", "/api/jobs", "/api/artifacts"].includes(url.pathname)) {
     try {
-      const pagedPipelines = url.pathname === "/api/pipelines" && ["snapshot", "page", "limit", "metric", "search", "sort", "status", "group", "branch", "trigger", "topic", "failedJob"].some((key) => url.searchParams.has(key));
+      const pagedPipelines = url.pathname === "/api/pipelines" && ["provider","actor","project","from","to","snapshot", "page", "limit", "metric", "search", "sort", "status", "group", "branch", "trigger", "topic", "failedJob"].some((key) => url.searchParams.has(key));
       const requestedSnapshot = pagedPipelines ? url.searchParams.get("snapshot") : null;
       const retained = requestedSnapshot && pipelineSnapshots.get(requestedSnapshot);
       if (retained) {
@@ -258,23 +301,27 @@ async function handleApi(request, response, url) {
         const projectId = url.searchParams.get("projectId");
         values = (values ?? []).filter((job) => {
           const jobPipelineId = job.pipelineId ?? job.pipeline_id ?? job.runId ?? job.run_id ?? job.buildNumber;
-          return jobPipelineId !== undefined && String(jobPipelineId) === pipelineId && (!projectId || String(job.projectId ?? "") === String(projectId));
+          return (!url.searchParams.has("provider")||job.provider===url.searchParams.get("provider")) && (!job.runKey || !url.searchParams.has("runKey") || job.runKey===url.searchParams.get("runKey")) && jobPipelineId !== undefined && String(jobPipelineId) === pipelineId && (!projectId || String(job.projectId ?? "") === String(projectId));
         });
       }
       return writeJson(response, 200, url.searchParams.has("page") || url.searchParams.has("limit") ? pageOf(values ?? [], url) : (values ?? []));
     } catch (error) {
-      log("error", "workspace_request_failed", { path: url.pathname, classification: error.classification ?? "workspace_error", status: error.status ?? null, message: error.message });
-      return writeJson(response, 502, { error: "Unable to read provider workspace", detail: error.message, classification: error.classification ?? "workspace_error", status: error.status ?? null });
+      log("error", "workspace_request_failed", { path: url.pathname, classification: error.classification ?? "workspace_error", status: error.status ?? null, message: "Refresh failed" });
+      return writeJson(response, 502, { error: "Unable to read provider workspace", detail: "Check provider and database connectivity", classification: error.classification ?? "workspace_error", status: error.status ?? null });
     }
   }
   if (request.method === "POST" && url.pathname === "/api/simulate") {
-    if (remoteEnabled) return writeJson(response, 409, { error: "Simulation is available only in demo mode" });
-    const pipeline = createSimulatedPipeline(sequence++);
-    pipelines = [pipeline, ...pipelines];
-    return writeJson(response, 201, { pipeline, dashboard: buildDashboard(pipelines) });
+    if(!canSimulate || !request.headers["content-type"]?.startsWith("application/json"))return writeJson(response,403,{error:"Enable simulation in a dedicated demo instance"});
+    const body=await readBody(request);
+    if(body.reset===true){await history.resetDemo();return writeJson(response,200,{reset:true});}
+    if(!/^[a-z0-9._-]{1,64}$/.test(body.provider))return writeJson(response,400,{error:"Invalid provider"});
+    const raw={...body,pipeline:{...body.pipeline,id:body.pipeline?.id||randomUUID()}};
+    const workspace=adapter(body.provider).normalize(raw,true);
+    await history.accept(workspace,randomUUID());
+    return writeJson(response,201,{pipeline:workspace.dashboard.pipelines[0],dashboard:(await getWorkspace()).dashboard});
   }
   if (request.method === "POST" && url.pathname === "/api/pipelines/start") {
-    if (apiReadOnly) return writeJson(response, 409, { error: "Pipeline creation is disabled in read-only mode" });
+    if (apiReadOnly || !admin(request)) return writeJson(response, 409, { error: "Pipeline creation is disabled in read-only mode" });
     const body = await readBody(request);
     const provider = providerMap.get(body.provider ?? "gitlab");
     if (!provider || typeof provider.startPipelineAction !== "function") return writeJson(response, 409, { error: "Starting pipelines requires a configured provider with write support" });
@@ -283,12 +330,12 @@ async function handleApi(request, response, url) {
       workspaceCache = null;
       return writeJson(response, 201, { status: "ok", result });
     } catch (error) {
-      return writeJson(response, 502, { error: error.message });
+      return writeJson(response, 502, { error: "Provider request failed" });
     }
   }
   const pipelineAction = url.pathname.match(/^\/api\/pipelines\/([^/]+)\/(retry|cancel)$/);
   if (request.method === "POST" && pipelineAction) {
-    if (apiReadOnly) return writeJson(response, 409, { error: "Pipeline actions are disabled in read-only mode" });
+    if (apiReadOnly || !admin(request)) return writeJson(response, 409, { error: "Pipeline actions are disabled in read-only mode" });
     const body = await readBody(request);
     const provider = providerMap.get(body.provider ?? "gitlab");
     if (!provider || typeof provider.pipelineAction !== "function") return writeJson(response, 409, { error: "Pipeline actions require a configured provider" });
@@ -297,12 +344,12 @@ async function handleApi(request, response, url) {
       workspaceCache = null;
       return writeJson(response, 200, { status: "ok", result });
     } catch (error) {
-      return writeJson(response, 502, { error: error.message });
+      return writeJson(response, 502, { error: "Provider request failed" });
     }
   }
   const scheduleAction = url.pathname.match(/^\/api\/schedules\/([^/]+)\/(play|take-ownership)$/);
   if (request.method === "POST" && scheduleAction) {
-    if (apiReadOnly) return writeJson(response, 409, { error: "Schedule actions are disabled in read-only mode" });
+    if (apiReadOnly || !admin(request)) return writeJson(response, 409, { error: "Schedule actions are disabled in read-only mode" });
     const body = await readBody(request);
     const provider = providerMap.get(body.provider ?? "gitlab");
     if (!provider || typeof provider.scheduleAction !== "function") return writeJson(response, 409, { error: "Schedule actions require a configured provider" });
@@ -312,25 +359,30 @@ async function handleApi(request, response, url) {
       workspaceCache = null;
       return writeJson(response, 200, { status: "ok", result });
     } catch (error) {
-      return writeJson(response, 502, { error: error.message });
+      return writeJson(response, 502, { error: "Provider request failed" });
     }
   }
   return null;
 }
 
 const server = http.createServer(async (request, response) => {
-  const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
+  const started=performance.now();
+  response.on("finish",()=>{stats.requests++;stats.ms+=performance.now()-started;});
+  response.setHeader("x-request-id",randomUUID());
+  let url;
+  try {url=new URL(request.url??"/","http://localhost");} catch{return writeJson(response,400,{error:"Invalid URL"});}
   const routePath = routeBasePath && (url.pathname === routeBasePath || url.pathname.startsWith(`${routeBasePath}/`)) ? (url.pathname.slice(routeBasePath.length) || "/") : url.pathname;
   const routeUrl = new URL(url);
   routeUrl.pathname = routePath;
   response.setHeader("x-frame-options", "DENY");
+  if(routePath==="/" || routePath==="/index.html")response.setHeader("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'");
   response.setHeader("referrer-policy", "no-referrer");
   try {
     const authHandled = await auth.handle(request, response, routeUrl);
     if (authHandled !== false) return authHandled;
     const principal = await auth.resolve(request, response);
     request.auth = principal;
-    if (auth.required && !principal && !auth.isPublicPath(routePath)) return auth.requireLogin(request, response, routePath);
+    if (auth.required && !principal && !auth.isPublicPath(routePath) && routePath!=="/api/ready" && !/^\/api\/(ingest|webhooks)\//.test(routePath)) return auth.requireLogin(request, response, routePath);
     if (routePath.startsWith("/api/") || routePath === "/metrics/prometheus" || routePath === "/health") {
       const handled = await handleApi(request, response, routeUrl);
       if (handled !== null) return handled;
@@ -338,7 +390,7 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "GET") return serveStatic(response, routePath);
     return writeJson(response, 405, { error: "Method not allowed" });
   } catch (error) {
-    return writeJson(response, 400, { error: error.message });
+    return writeJson(response,error.status===413?413:400,{error:error.status===413?"Payload too large":"Request failed. Check input and service health."});
   }
 });
 

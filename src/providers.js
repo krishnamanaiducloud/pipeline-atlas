@@ -405,10 +405,33 @@ export function createConfiguredProviders(env = process.env) {
 export function mergeWorkspaces(workspaces, providers, additionalProviders = []) {
   const all = workspaces.filter(Boolean);
   const pipelines = all.flatMap((workspace) => workspace.dashboard?.pipelines ?? []);
-  const projects = all.flatMap((workspace) => workspace.projects ?? []);
-  const latestPipelines = all.flatMap((workspace) => workspace.latestPipelines ?? []).length
-    ? all.flatMap((workspace) => workspace.latestPipelines ?? [])
-    : projects.map((project) => pipelines.filter((pipeline) => String(pipeline.projectId) === String(project.id) || pipeline.project === project.name).sort((a, b) => new Date(b.startedAt ?? 0) - new Date(a.startedAt ?? 0))[0]).filter(Boolean);
+  const newest = rows => [...rows].sort((a,b)=>Date.parse(b.updatedAt??b.startedAt??b.lastActivityAt??0)-Date.parse(a.updatedAt??a.startedAt??a.lastActivityAt??0));
+  const unique = rows => [...new Map(newest(rows).reverse().map(r=>[JSON.stringify([r.provider,r.id]),r])).values()].reverse();
+  const projects = unique(all.flatMap(w=>w.projects??[])).map(p=>({...p}));
+  const byProject=new Map();
+  for(const r of newest([...pipelines,...all.flatMap(w=>w.latestPipelines??[])])){
+    const key=JSON.stringify([r.provider,r.projectId??r.project]);
+    if(!byProject.has(key))byProject.set(key,r);
+  }
+  const latestPipelines=[...byProject.values()];
+  const branches=unique(all.flatMap(w=>w.branches??[])).map(b=>({...b}));
+  const runs=new Map();
+  for(const r of newest(pipelines)){
+    const key=JSON.stringify([r.provider,r.project]);
+    if(!runs.has(key))runs.set(key,[]);
+    runs.get(key).push(r);
+  }
+  for(const project of projects){
+    const history=runs.get(JSON.stringify([project.provider,project.name]))??[];
+    const completed=history.filter(r=>["success","failed","timed_out"].includes(r.status));
+    project.health=history[0]?.status??"unknown";
+    project.successRate=completed.length?Math.round(completed.filter(r=>r.status==="success").length*100/completed.length)+"%":null;
+  }
+  for(const branch of branches){
+    const history=(runs.get(JSON.stringify([branch.provider,branch.project]))??[]).filter(r=>r.branch===branch.name);
+    branch.failureStreak=0;
+    for(const r of history){if(!["failed","timed_out"].includes(r.status))break;branch.failureStreak++;}
+  }
   const groups = all.flatMap((workspace) => workspace.groups ?? []).length
     ? all.flatMap((workspace) => workspace.groups ?? [])
     : [...new Map(projects.map((project) => [String(project.groupId ?? project.namespace), { id: String(project.groupId ?? project.namespace), provider: project.provider, providerLabel: project.providerLabel, name: project.group ?? project.namespace }])).values()];
@@ -417,8 +440,8 @@ export function mergeWorkspaces(workspaces, providers, additionalProviders = [])
     groups,
     latestPipelines,
     projects,
-    schedules: all.flatMap((workspace) => workspace.schedules ?? []),
-    branches: all.flatMap((workspace) => workspace.branches ?? []),
+    schedules: unique(all.flatMap((workspace) => workspace.schedules ?? [])),
+    branches,
     jobs: all.flatMap((workspace) => workspace.jobs ?? []),
     artifacts: all.flatMap((workspace) => workspace.artifacts ?? []),
     providerErrors: all.flatMap((workspace) => workspace.providerErrors ?? []),

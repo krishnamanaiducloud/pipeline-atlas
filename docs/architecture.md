@@ -24,9 +24,9 @@ Demo mode uses an in-memory event source. Provider mode reads every configured s
 Any CI/CD vendor can use `POST /api/ingest/:provider` or
 `POST /api/webhooks/:provider` with the canonical pipeline event shape. This is the
 escape hatch for systems without a built-in adapter and preserves the same UI and
-risk model. `Idempotency-Key` or `eventId` provides 24-hour replay protection. The
-default ingestion buffer is bounded and in-memory; durable queues and a persistent
-event store belong in a multi-replica production deployment.
+risk model. `Idempotency-Key` or `eventId` provides 24-hour replay protection. Single instances can use a bounded in-memory buffer. Multi-replica installations require external PostgreSQL. The five tables are atlas_meta (schema and read revision), atlas_runs (latest normalized run per identity), atlas_events (delivery keys), atlas_sync (feed configuration and checkpoints) and atlas_rejections (hashes and reasons). Transaction locks serialize ingestion, while a per-feed advisory lock protects the scheduled cursor. The application checks the revision before serving new snapshots. Native provider caches and the last three paged snapshots remain process-local. Clients must refresh when a selected snapshot expires.
+
+Version 1 initializes a new schema under an advisory lock and accepts legacy unversioned event envelopes. A newer database version fails closed. No automatic conversion of the older volatile buffer is possible. See [the adapter contract](adapter-guide.md).
 
 ## Decision model
 
@@ -34,8 +34,8 @@ Risk is a bounded score from 0 to 100. It combines pipeline state, failing tests
 
 ## Enterprise deployment boundary
 
-- Durable queues/event stores for multi-replica history.
-- OIDC authentication, tenant isolation, role-based controls, and an append-only audit log.
+- Operate a highly available PostgreSQL service for shared history. Plan backups and restores separately.
+- Configure required SSO, tenant isolation, administrator group membership and external audit log retention.
 
 ## Independence record
 
