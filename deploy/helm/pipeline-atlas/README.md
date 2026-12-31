@@ -1,5 +1,9 @@
 # Pipeline Atlas Helm chart
 
+## Values validation
+
+Chart 0.0.27 adds `values.schema.json` and keeps application 0.0.26. Helm validates the merged profile and overrides before installation. Use `helm lint . -f profiles/kind.yaml` from this chart directory to check a local profile.
+
 Pipeline Atlas is a provider-neutral CI/CD dashboard for GitLab CI, GitHub
 Actions, Jenkins, and normalized events from other pipeline systems.
 
@@ -8,7 +12,7 @@ Artifact Hub lists this OCI chart, while Docker Hub stores the chart package:
 ```text
 Artifact Hub: https://artifacthub.io/packages/helm/pipeline-atlas-helm/pipeline-atlas-helm
 Chart:        oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm
-Version:      0.0.26
+Version:      0.0.27
 Image:        docker.io/mohankrishna999/pipeline-atlas:0.0.26
 ```
 
@@ -22,7 +26,7 @@ helm registry login registry-1.docker.io -u mohankrishna999
 
 helm upgrade --install pipeline-atlas \
   oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace
 ```
 
@@ -42,14 +46,14 @@ Route host and provider Secret values:
 
 ```bash
 helm pull oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 --untar
+  --version 0.0.27 --untar
 
 cp pipeline-atlas-helm/profiles/openshift-simple.yaml pipeline-atlas-values.yaml
 # Edit route.host and secret.stringData in pipeline-atlas-values.yaml.
 
 helm upgrade --install pipeline-atlas \
   oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f pipeline-atlas-values.yaml
 ```
@@ -109,7 +113,7 @@ Pull the chart to obtain the profile files:
 
 ```bash
 helm pull oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 --untar
+  --version 0.0.27 --untar
 cp pipeline-atlas-helm/profiles/private-values.example.yaml \
   pipeline-atlas-private-values.yaml
 # Edit the relevant host and secret.stringData values.
@@ -121,7 +125,7 @@ Use one profile with the same OCI command:
 export CHART_REF=oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm
 
 # Standard Kubernetes
-helm upgrade --install pipeline-atlas "$CHART_REF" --version 0.0.26 \
+helm upgrade --install pipeline-atlas "$CHART_REF" --version 0.0.27 \
   -n pipeline-atlas --create-namespace \
   -f pipeline-atlas-helm/profiles/kubernetes.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -150,11 +154,11 @@ Other systems can send normalized events to `/api/ingest/<provider>` using
 ```bash
 helm show values \
   oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26
+  --version 0.0.27
 
 helm template pipeline-atlas \
   oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 -n pipeline-atlas \
+  --version 0.0.27 -n pipeline-atlas \
   -f pipeline-atlas-private-values.yaml
 ```
 

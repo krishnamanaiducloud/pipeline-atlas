@@ -2,7 +2,7 @@
 
 ## December 22, 2026 security update
 
-Chart `0.0.26` selects application `0.0.26`. Image and chart releases have independent patch numbers. The previous chart `0.0.22` used an older runtime. Both new image variants use Node.js 26.15.1 with Alpine musl and retain package metadata for scanning. Atlas uses no SQLite APIs. The default entrypoint disables Node's built-in SQLite module in both variants. The embedded library remains part of Node. The debug tag enables development diagnostics and keeps the same non-root, shell-less runtime.
+Chart `0.0.27` selects application `0.0.26`. Image and chart releases have independent patch numbers. The previous chart `0.0.22` used an older runtime. Both new image variants use Node.js 26.15.1 with Alpine musl and retain package metadata for scanning. Atlas uses no SQLite APIs. The default entrypoint disables Node's built-in SQLite module in both variants. The embedded library remains part of Node. The debug tag enables development diagnostics and keeps the same non-root, shell-less runtime.
 
 Pipeline Atlas is a simple, independent delivery workspace for GitLab CI, GitHub Actions, Jenkins, and any CI/CD pipeline system. It brings pipelines, schedules, projects, branches, jobs, artifacts, and explainable delivery risk into one view.
 
@@ -55,7 +55,7 @@ account that can write to `mohankrishna999/pipeline-atlas` and
 
 Build and scan the production and debug images, then deploy the local chart to
 an isolated namespace and run the API/UI regression checks before publishing.
-Check that chart `0.0.26` selects `0.0.26` in both its default values and Artifact Hub image annotation.
+Check that chart `0.0.27` selects `0.0.26` in both its default values and Artifact Hub image annotation.
 
 ```sh
 docker build --pull -t pipeline-atlas:0.0.26 -f Dockerfile .
@@ -240,7 +240,7 @@ manifests. Render the exact YAML for manual review or `kubectl`/`oc` application
 ```sh
 helm template pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas \
   -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
   > pipeline-atlas-rendered.yaml
@@ -296,7 +296,7 @@ Install a profile and the private values together:
 ```sh
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -385,7 +385,7 @@ them over the chart defaults:
 ```sh
 helm upgrade pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas \
   -f deploy/helm/pipeline-atlas/profiles/openshift.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -404,7 +404,7 @@ non-root, read-only deployment and has an opt-in OpenShift Route:
 ```sh
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas \
   --create-namespace
 ```
@@ -429,7 +429,7 @@ cp deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml pipeline-atlas-valu
 
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f pipeline-atlas-values.yaml
 ```
@@ -490,27 +490,27 @@ cluster profile. The namespace is supplied with `--namespace`.
 ```sh
 # Standard Kubernetes / Rancher / EKS / k3s
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.26 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/kubernetes.yaml \
   -f pipeline-atlas-private-values.yaml
 
 # OpenShift native Route
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.26 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/openshift-simple.yaml
 
 # kind: keep the default ClusterIP and use port-forward
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.26 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/kind.yaml \
   -f pipeline-atlas-private-values.yaml
 
 # Istio path routing at /pipeline-atlas
 helm upgrade --install pipeline-atlas \
-oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.26 \
+oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/istio.yaml \
   -f pipeline-atlas-private-values.yaml
@@ -540,10 +540,10 @@ OCI chart directly:
 
 ```sh
 helm registry login registry-1.docker.io -u mohankrishna999
-helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.26
+helm show values oci://docker.io/mohankrishna999/pipeline-atlas-helm --version 0.0.27
 helm upgrade --install pipeline-atlas \
   oci://docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace \
   -f deploy/helm/pipeline-atlas/profiles/istio.yaml
 ```
@@ -576,7 +576,7 @@ The chart is also available from the registered OCI path:
 ```sh
 helm upgrade --install pipeline-atlas \
   oci://registry-1.docker.io/mohankrishna999/pipeline-atlas-helm \
-  --version 0.0.26 \
+  --version 0.0.27 \
   --namespace pipeline-atlas --create-namespace
 ```
 
